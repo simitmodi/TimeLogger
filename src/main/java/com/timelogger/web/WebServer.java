@@ -322,8 +322,8 @@ public class WebServer {
                     String subject = d.getOrDefault("subject", "General");
                     String startStr = d.get("startTime");
                     String endStr = d.get("endTime");
-                    LocalDateTime start = startStr != null ? LocalDateTime.parse(startStr) : LocalDateTime.now();
-                    LocalDateTime end = endStr != null ? LocalDateTime.parse(endStr) : LocalDateTime.now();
+                    LocalDateTime start = parseDateTimeFlexible(startStr);
+                    LocalDateTime end = parseDateTimeFlexible(endStr);
                     long duration = Long.parseLong(d.getOrDefault("durationSeconds", "0"));
                     String desc = d.getOrDefault("description", "");
                     int pauses = Integer.parseInt(d.getOrDefault("pauseCount", "0"));
@@ -346,8 +346,8 @@ public class WebServer {
                         SessionRecord current = all.get(index);
                         SessionRecord.SessionType type = d.containsKey("type") ? SessionRecord.SessionType.valueOf(d.get("type")) : current.getType();
                         String subject = d.getOrDefault("subject", current.getSubject());
-                        LocalDateTime start = d.containsKey("startTime") ? LocalDateTime.parse(d.get("startTime")) : current.getStartTime();
-                        LocalDateTime end = d.containsKey("endTime") ? LocalDateTime.parse(d.get("endTime")) : current.getEndTime();
+                        LocalDateTime start = d.containsKey("startTime") ? parseDateTimeFlexible(d.get("startTime")) : current.getStartTime();
+                        LocalDateTime end = d.containsKey("endTime") ? parseDateTimeFlexible(d.get("endTime")) : current.getEndTime();
                         long duration = d.containsKey("durationSeconds") ? Long.parseLong(d.get("durationSeconds")) : current.getDurationSeconds();
                         String desc = d.getOrDefault("description", current.getDescription());
                         int pauses = d.containsKey("pauseCount") ? Integer.parseInt(d.get("pauseCount")) : current.getPauseCount();
@@ -1548,6 +1548,25 @@ public class WebServer {
         sb.append("\"createdAt\":").append(r.getCreatedAt() == null ? "null" : "\"" + r.getCreatedAt() + "\"");
         sb.append("}");
         return sb.toString();
+    }
+
+    private static LocalDateTime parseDateTimeFlexible(String str) {
+        if (str == null || str.isBlank()) {
+            return LocalDateTime.now();
+        }
+        try {
+            return LocalDateTime.parse(str);
+        } catch (Exception e) {
+            try {
+                return java.time.OffsetDateTime.parse(str)
+                    .atZoneSameInstant(java.time.ZoneId.systemDefault())
+                    .toLocalDateTime();
+            } catch (Exception ex) {
+                return java.time.Instant.parse(str)
+                    .atZone(java.time.ZoneId.systemDefault())
+                    .toLocalDateTime();
+            }
+        }
     }
 
     private static String sessionRecordToJson(SessionRecord s, int index) {

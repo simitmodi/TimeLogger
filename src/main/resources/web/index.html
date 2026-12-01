@@ -71,6 +71,7 @@
               <option value="Questions">Questions</option>
               <option value="Lecture">Lecture</option>
               <option value="Revision">Revision</option>
+              <option value="Test">Test</option>
             </select>
           </div>
 
@@ -110,6 +111,23 @@
           <div class="form-group hidden" id="swRevisionGroup">
             <label>Revision Topic</label>
             <select id="swRevisionTopic" class="styled-select"></select>
+          </div>
+
+          <div class="form-group-row hidden" id="swTestGroup">
+            <div class="form-group">
+              <label>Test Type</label>
+              <select id="swTestType" class="styled-select">
+                <option value="Weekly Test">Weekly Test</option>
+                <option value="Topic-wise Test">Topic-wise Test</option>
+                <option value="Subject-wise Test">Subject-wise Test</option>
+                <option value="Multi-Subject Test">Multi-Subject Test</option>
+                <option value="Full-Length Mock">Full-Length Mock</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>Topics Included</label>
+              <input type="text" id="swTestName" placeholder="e.g. Arrays, Trees, Graphs" class="styled-input">
+            </div>
           </div>
         </div>
 
@@ -248,6 +266,7 @@
               <option value="Revision">Revision</option>
               <option value="Questions">Questions</option>
               <option value="Lecture">Lecture</option>
+              <option value="Test">Test</option>
             </select>
           </div>
           <div class="metric-value" id="analysisTotalSessions">0</div>
@@ -385,6 +404,47 @@
             <table class="data-table interactive-table" id="questionsTopicAnalysisTable">
               <thead><tr><th>Topic</th><th>Duration</th><th>Questions Solved</th><th>Avg Time/Q</th></tr></thead>
               <tbody id="questionsTopicAnalysisBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Test Series Performance (Separate Box) -->
+        <div class="card span-full">
+          <div class="card-header-row" style="flex-wrap: wrap; gap: 8px;">
+            <div>
+              <h3>Test Series Performance</h3>
+              <div id="testSummaryStats" style="font-size: 12px; color: var(--text-muted); font-weight: 600; margin-top: 2px;">Tests Taken: 0 | Asked: 0 | Correct: 0 | Accuracy: - | Avg Time/Q: -</div>
+            </div>
+            <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+              <div class="filter-item">
+                <label>Subject:</label>
+                <select id="analysisTestSubjectFilter" class="styled-select mini-select">
+                  <option value="All Subjects">All Subjects</option>
+                </select>
+              </div>
+              <div class="filter-item">
+                <label>Test Type:</label>
+                <select id="analysisTestTypeFilter" class="styled-select mini-select">
+                  <option value="All Tests" selected>All Tests</option>
+                  <option value="Weekly Test">Weekly Test</option>
+                  <option value="Topic-wise Test">Topic-wise Test</option>
+                  <option value="Subject-wise Test">Subject-wise Test</option>
+                  <option value="Multi-Subject Test">Multi-Subject Test</option>
+                  <option value="Full-Length Mock">Full-Length Mock</option>
+                </select>
+              </div>
+              <div class="filter-item">
+                <label>Topic:</label>
+                <select id="analysisTestTopicFilter" class="styled-select mini-select">
+                  <option value="All Topics" selected>All Topics</option>
+                </select>
+              </div>
+            </div>
+          </div>
+          <div class="table-container">
+            <table class="data-table interactive-table" id="testAnalysisTable">
+              <thead><tr><th>Date</th><th>Subject</th><th>Test Type</th><th>Topics Included</th><th>Duration</th><th>Asked</th><th>Correct</th><th>Accuracy</th><th>Avg Time/Q</th></tr></thead>
+              <tbody id="testAnalysisBody"></tbody>
             </table>
           </div>
         </div>
@@ -637,13 +697,10 @@
           </div>
           <div class="ai-header-controls">
             <label for="aiModelSelect" style="font-size: 12px; margin-right: 4px;">Model:</label>
-            <select id="aiModelSelect" class="styled-select" style="min-width: 200px;">
-              <option value="google/gemma-4-26b-a4b-it:free">google/gemma-4-26b-a4b-it:free (Default)</option>
-              <option value="openai/gpt-oss-120b:free">openai/gpt-oss-120b:free</option>
-              <option value="qwen/qwen3-next-80b-a3b-instruct:free">qwen/qwen3-next-80b-a3b-instruct:free</option>
-              <option value="nvidia/nemotron-3-super-120b-a12b:free">nvidia/nemotron-3-super-120b-a12b:free</option>
-              <option value="qwen/qwen3-coder:free">qwen/qwen3-coder:free</option>
-              <option value="meta-llama/llama-3.3-70b-instruct:free">meta-llama/llama-3.3-70b-instruct:free</option>
+            <select id="aiModelSelect" class="styled-select" style="min-width: 250px;">
+              <option value="nvidia/nemotron-3.5-super-vl:free">nvidia/nemotron-3.5-super-vl:free (Default)</option>
+              <option value="nvidia/nemotron-3-ultra-550b-a55b:free">nvidia/nemotron-3-ultra-550b-a55b:free</option>
+              <option value="google/gemma-4-26b-a4b-it:free">google/gemma-4-26b-a4b-it:free</option>
             </select>
             <button class="btn btn-secondary btn-sm" id="btnAiConfigureKey" title="Configure OpenRouter API Key">🔑 API Key</button>
             <button class="btn btn-secondary btn-sm" id="btnAiClearHistory" title="Clear Chat History">🗑️ Clear Chat</button>
@@ -735,6 +792,29 @@
       <div class="modal-actions">
         <button class="btn btn-primary" id="btnConfirmQuestions">Submit &amp; Log</button>
         <button class="btn btn-secondary" id="btnSkipQuestions">Skip</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Test Results Prompt Modal -->
+  <div class="modal-overlay hidden" id="testPromptModal">
+    <div class="modal-box small-modal">
+      <div class="modal-header">
+        <h3 class="modal-title">Test Results</h3>
+      </div>
+      <div class="modal-body">
+        <div class="form-group" style="margin-bottom: 10px;">
+          <label for="testAskedCountInput">Number of Questions Asked</label>
+          <input type="number" id="testAskedCountInput" min="0" placeholder="0" class="styled-input full-width">
+        </div>
+        <div class="form-group">
+          <label for="testCorrectCountInput">Number of Questions Correct</label>
+          <input type="number" id="testCorrectCountInput" min="0" placeholder="0" class="styled-input full-width">
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-primary" id="btnConfirmTest">Submit &amp; Log</button>
+        <button class="btn btn-secondary" id="btnSkipTest">Skip</button>
       </div>
     </div>
   </div>

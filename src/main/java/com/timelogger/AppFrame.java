@@ -108,7 +108,7 @@ public class AppFrame extends JFrame {
     private final ModernButton stopwatchStyleToggleButton = new ModernButton("Analog", ModernButton.ButtonStyle.STANDARD);
     private String stopwatchStyle = "DIGITAL";
     final JComboBox<String> stopwatchSubjectCombo = new JComboBox<>();
-    final JComboBox<String> stopwatchActivityTypeCombo = new JComboBox<>(new String[]{"General", "Questions", "Lecture", "Revision"});
+    final JComboBox<String> stopwatchActivityTypeCombo = new JComboBox<>(new String[]{"General", "Questions", "Lecture", "Revision", "Test"});
     final JPanel stopwatchActivitySubPanel = new JPanel(new java.awt.CardLayout()) {
         @Override
         public Dimension getPreferredSize() {
@@ -132,6 +132,10 @@ public class AppFrame extends JFrame {
     final JTextField stopwatchChapterField = new JTextField(5);
     final JTextField stopwatchLectureField = new JTextField(5);
     final JComboBox<String> stopwatchRevisionTopicCombo = new JComboBox<>();
+    final JComboBox<String> stopwatchTestTypeCombo = new JComboBox<>(new String[]{
+        "Weekly Test", "Topic-wise Test", "Subject-wise Test", "Multi-Subject Test", "Full-Length Mock"
+    });
+    final JTextField stopwatchTestNameField = new JTextField(15);
     private final ModernButton stopwatchStartButton = new ModernButton("Start", ModernButton.ButtonStyle.PRIMARY);
     private final ModernButton stopwatchPauseResumeButton = new ModernButton("Pause", ModernButton.ButtonStyle.WARNING);
     private final ModernButton stopwatchStopButton = new ModernButton("Stop & Log", ModernButton.ButtonStyle.SUCCESS);
@@ -231,6 +235,14 @@ public class AppFrame extends JFrame {
             return false;
         }
     };
+    final DefaultTableModel testAnalysisModel = new DefaultTableModel(
+        new Object[]{"Date", "Subject", "Test Type", "Topics Included", "Duration", "Asked", "Correct", "Accuracy", "Avg Time/Q"}, 0
+    ) {
+        @Override
+        public boolean isCellEditable(int row, int col) {
+            return false;
+        }
+    };
     final DefaultTableModel chapterAnalysisModel = new DefaultTableModel(new Object[]{"Subject - Chapter", "Duration"}, 0) {
         @Override
         public boolean isCellEditable(int row, int col) {
@@ -249,6 +261,11 @@ public class AppFrame extends JFrame {
     private JComboBox<String> questionsSubjectFilterCombo;
     private JComboBox<String> activitySubjectFilterCombo;
     private JComboBox<String> revisionSubjectFilterCombo;
+    private JComboBox<String> testSubjectFilterCombo;
+    private JComboBox<String> testTypeFilterCombo;
+    private JComboBox<String> testTopicFilterCombo;
+    private final JLabel testSummaryLabel = new JLabel("Tests Taken: 0 | Asked: 0 | Correct: 0 | Accuracy: - | Avg Time/Q: -", SwingConstants.LEFT);
+    private List<SessionRecord> displayedTestSessions = new ArrayList<>();
     private ScientificCalculator scientificCalculator;
     private final JLabel avgSessionLabel = new JLabel("Avg Duration: -", SwingConstants.CENTER);
     private final JLabel activeDayAvgLabel = new JLabel("Active Day Avg: -", SwingConstants.CENTER);
@@ -342,6 +359,16 @@ public class AppFrame extends JFrame {
         Timer targetCountdownTimer = new Timer(1000, e -> updateTargetDateCountdown());
         targetCountdownTimer.start();
 
+        // 1-second live timer to sync active session with Analysis tab in real time
+        Timer liveAnalysisSyncTimer = new Timer(1000, e -> {
+            if (tabs != null && tabs.getSelectedIndex() == tabs.indexOfTab("Analysis")) {
+                if (stopwatchRunning || timerRunning) {
+                    refreshAnalysis();
+                }
+            }
+        });
+        liveAnalysisSyncTimer.start();
+
         initSystemTray();
 
         // Heartbeat timer every 5 seconds to persist active session state
@@ -365,7 +392,9 @@ public class AppFrame extends JFrame {
 
         this.tabs.addChangeListener(e -> {
             int selectedIdx = tabs.getSelectedIndex();
-            if (selectedIdx == tabs.indexOfTab("Insights")) {
+            if (selectedIdx == tabs.indexOfTab("Analysis")) {
+                refreshAnalysis();
+            } else if (selectedIdx == tabs.indexOfTab("Insights")) {
                 refreshInsights();
             } else if (selectedIdx == tabs.indexOfTab("Reminders")) {
                 if (remindersPanel != null) {
@@ -439,13 +468,13 @@ public class AppFrame extends JFrame {
                 int width = 150;
                 FontMetrics fm = child.getFontMetrics(controlFont);
 
-                if (child == stopwatchActivityField) {
+                if (child == stopwatchActivityField || child == stopwatchTestNameField) {
                     // Contracts for small text and expands dynamically with content
                     JTextField tf = (JTextField) child;
                     String text = tf.getText();
                     int textWidth = (text != null && !text.isEmpty()) ? fm.stringWidth(text) : 60;
                     width = Math.max(100, textWidth + 36);
-                } else if (child == stopwatchQuestionTypeCombo) {
+                } else if (child == stopwatchQuestionTypeCombo || child == stopwatchTestTypeCombo) {
                     JComboBox<?> cb = (JComboBox<?>) child;
                     Object sel = cb.getSelectedItem();
                     int selWidth = (sel != null) ? fm.stringWidth(sel.toString()) : 70;
@@ -863,10 +892,29 @@ public class AppFrame extends JFrame {
         revisionCard.add(revLabel);
         revisionCard.add(stopwatchRevisionTopicCombo);
 
+        JPanel testCard = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        testCard.setOpaque(false);
+        JLabel testTypeLabel = new JLabel("Type:");
+        testTypeLabel.setFont(new Font("Segoe UI", Font.BOLD, 12));
+        testCard.add(testTypeLabel);
+        testCard.add(stopwatchTestTypeCombo);
+        JLabel testNameLabel = new JLabel("Topics Included:");
+        testNameLabel.setFont(new Font("Segoe UI", Font.BOLD, 12));
+        testCard.add(testNameLabel);
+        stopwatchTestNameField.setToolTipText("Comma-separated topics included in this test (e.g. Arrays, Trees)");
+        testCard.add(stopwatchTestNameField);
+
+        stopwatchTestTypeCombo.addActionListener(e -> {
+            updateTimeLabelsFontSize();
+            updateStopwatchSessionDetails();
+        });
+        stopwatchTestNameField.getDocument().addDocumentListener(lecChListener);
+
         stopwatchActivitySubPanel.add(generalCard, "General");
         stopwatchActivitySubPanel.add(questionsCard, "Questions");
         stopwatchActivitySubPanel.add(lectureCard, "Lecture");
         stopwatchActivitySubPanel.add(revisionCard, "Revision");
+        stopwatchActivitySubPanel.add(testCard, "Test");
 
         java.awt.CardLayout cardLayout = (java.awt.CardLayout) stopwatchActivitySubPanel.getLayout();
         stopwatchActivityTypeCombo.addActionListener(e -> {
@@ -1334,6 +1382,23 @@ public class AppFrame extends JFrame {
                         stopwatchActivityTypeCombo.setSelectedItem("Revision");
                         String topic = desc.substring("Revision: ".length()).trim();
                         selectOrAddRevisionTopic(topic);
+                    } else if (desc.startsWith("Test: ")) {
+                        stopwatchActivityTypeCombo.setSelectedItem("Test");
+                        String content = desc.substring("Test: ".length());
+                        int metaIdx = content.indexOf(" (Asked:");
+                        if (metaIdx != -1) {
+                            content = content.substring(0, metaIdx);
+                        }
+                        int commaIdx = content.indexOf(",");
+                        if (commaIdx != -1) {
+                            String tType = content.substring(0, commaIdx).trim();
+                            String tName = content.substring(commaIdx + 1).trim();
+                            stopwatchTestTypeCombo.setSelectedItem(tType);
+                            stopwatchTestNameField.setText(tName);
+                        } else {
+                            stopwatchTestTypeCombo.setSelectedItem(content.trim());
+                            stopwatchTestNameField.setText("");
+                        }
                     } else {
                         stopwatchActivityTypeCombo.setSelectedItem("General");
                         stopwatchActivityField.setText(desc);
@@ -1341,10 +1406,15 @@ public class AppFrame extends JFrame {
                     
                     // Setup stopwatch state for resumption but don't start running yet
                     stopwatchSubject = subject;
-                    stopwatchSessionStart = selectedSession.getStartTime();
+                    LocalDateTime now = LocalDateTime.now();
+                    java.time.Duration offlineGap = (selectedSession.getEndTime() != null && now.isAfter(selectedSession.getEndTime()))
+                        ? java.time.Duration.between(selectedSession.getEndTime(), now)
+                        : java.time.Duration.ZERO;
+                    stopwatchSessionStart = selectedSession.getStartTime().plus(offlineGap);
                     stopwatchElapsedMillis = selectedSession.getDurationSeconds() * 1000;
                     stopwatchStarted = true;
                     stopwatchRunning = false;
+                    currentSessionPauseCount = 0;
                     updateStopwatchDisplay();
                     updateStopwatchButtons();
                     updateStopwatchSessionDetails();
@@ -1367,9 +1437,14 @@ public class AppFrame extends JFrame {
                     // Setup timer state for resumption but don't start running yet
                     timerTotalSeconds = totalSeconds;
                     timerRemainingSeconds = totalSeconds;
-                    timerSessionStart = selectedSession.getStartTime();
+                    LocalDateTime now = LocalDateTime.now();
+                    java.time.Duration offlineGap = (selectedSession.getEndTime() != null && now.isAfter(selectedSession.getEndTime()))
+                        ? java.time.Duration.between(selectedSession.getEndTime(), now)
+                        : java.time.Duration.ZERO;
+                    timerSessionStart = selectedSession.getStartTime().plus(offlineGap);
                     timerStarted = true;
                     timerRunning = false;
+                    currentSessionPauseCount = 0;
                     timerTimeLabel.setText(formatDuration(totalSeconds));
                     updateTimerButtons();
                     updateTimerSessionDetails();
@@ -1503,7 +1578,7 @@ public class AppFrame extends JFrame {
         JPanel sessionsCard = new JPanel(new BorderLayout(4, 4));
         sessionsCard.setBorder(BorderFactory.createTitledBorder("Total Sessions"));
         
-        sessionsFilterCombo = new JComboBox<>(new String[]{"All", "General", "Revision", "Questions", "Lecture"});
+        sessionsFilterCombo = new JComboBox<>(new String[]{"All", "General", "Revision", "Questions", "Lecture", "Test"});
         sessionsFilterCombo.setFont(new Font("SansSerif", Font.PLAIN, 11));
         sessionsFilterCombo.addActionListener(e -> refreshAnalysis());
         
@@ -1650,6 +1725,52 @@ public class AppFrame extends JFrame {
         questionsTopicScroll.setPreferredSize(new Dimension(200, 140));
         questionsTopicCard.add(questionsTopicScroll, BorderLayout.CENTER);
 
+        // Separate Box: Test Series Performance (All Tests + Filters)
+        JTable testTable = new JTable(testAnalysisModel);
+        testTable.setRowHeight(24);
+        JPanel testSeriesCard = new JPanel(new BorderLayout(8, 8));
+        testSeriesCard.setBorder(BorderFactory.createTitledBorder("Test Series Performance"));
+
+        JPanel testTopPanel = new JPanel(new BorderLayout(8, 4));
+        testTopPanel.setOpaque(false);
+
+        JPanel testFiltersBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 2));
+        testFiltersBar.setOpaque(false);
+        JLabel testSubLbl = new JLabel("Subject:");
+        testSubLbl.setFont(new Font("SansSerif", Font.PLAIN, 11));
+        testSubjectFilterCombo = new JComboBox<>();
+        testSubjectFilterCombo.setFont(new Font("SansSerif", Font.PLAIN, 11));
+        testSubjectFilterCombo.addActionListener(e -> refreshAnalysis());
+        testFiltersBar.add(testSubLbl);
+        testFiltersBar.add(testSubjectFilterCombo);
+
+        JLabel testTypLbl = new JLabel("Test Type:");
+        testTypLbl.setFont(new Font("SansSerif", Font.PLAIN, 11));
+        testTypeFilterCombo = new JComboBox<>(new String[]{
+            "All Tests", "Weekly Test", "Topic-wise Test", "Subject-wise Test", "Multi-Subject Test", "Full-Length Mock"
+        });
+        testTypeFilterCombo.setFont(new Font("SansSerif", Font.PLAIN, 11));
+        testTypeFilterCombo.addActionListener(e -> refreshAnalysis());
+        testFiltersBar.add(testTypLbl);
+        testFiltersBar.add(testTypeFilterCombo);
+
+        JLabel testTopicLbl = new JLabel("Topic:");
+        testTopicLbl.setFont(new Font("SansSerif", Font.PLAIN, 11));
+        testTopicFilterCombo = new JComboBox<>(new String[]{"All Topics"});
+        testTopicFilterCombo.setFont(new Font("SansSerif", Font.PLAIN, 11));
+        testTopicFilterCombo.addActionListener(e -> refreshAnalysis());
+        testFiltersBar.add(testTopicLbl);
+        testFiltersBar.add(testTopicFilterCombo);
+
+        testSummaryLabel.setFont(new Font("SansSerif", Font.BOLD, 12));
+        testTopPanel.add(testFiltersBar, BorderLayout.WEST);
+        testTopPanel.add(testSummaryLabel, BorderLayout.EAST);
+        testSeriesCard.add(testTopPanel, BorderLayout.NORTH);
+
+        JScrollPane testScroll = new JScrollPane(testTable);
+        testScroll.setPreferredSize(new Dimension(600, 160));
+        testSeriesCard.add(testScroll, BorderLayout.CENTER);
+
         JPanel dayOfWeekCard = new JPanel(new BorderLayout(8, 8));
         dayOfWeekCard.setBorder(BorderFactory.createTitledBorder("By Day of Week (Last 7 Days)"));
         dayOfWeekCard.add(weeklyBarChartPanel, BorderLayout.CENTER);
@@ -1746,18 +1867,23 @@ public class AppFrame extends JFrame {
         gbc.gridx = 3; gbc.gridwidth = 1; gbc.weightx = 1.0;
         mainContent.add(revisionCard, gbc);
 
-        // Row 4: By Day of Week (Spans all 4 columns, 1 row)
+        // Row 4: Test Series Performance (Spans all 4 columns, 1 row)
         gbc.gridy = 4;
+        gbc.gridx = 0; gbc.gridwidth = 4; gbc.gridheight = 1; gbc.weightx = 1.0; gbc.weighty = 0.4;
+        mainContent.add(testSeriesCard, gbc);
+
+        // Row 5: By Day of Week (Spans all 4 columns, 1 row)
+        gbc.gridy = 5;
         gbc.gridx = 0; gbc.gridwidth = 4; gbc.gridheight = 1; gbc.weightx = 1.0; gbc.weighty = 0.0;
         mainContent.add(dayOfWeekCard, gbc);
 
-        // Row 5: Daily Session Timeline (Spans all 4 columns, 1 row)
-        gbc.gridy = 5;
+        // Row 6: Daily Session Timeline (Spans all 4 columns, 1 row)
+        gbc.gridy = 6;
         gbc.gridx = 0; gbc.gridwidth = 4; gbc.gridheight = 1; gbc.weightx = 1.0; gbc.weighty = 0.0;
         mainContent.add(timelineCard, gbc);
 
-        // Row 6: Left: Activity Heatmap (starts Col 0, spans 1 Col), Right: Daily XP Ledger (starts Col 1, spans 3 Cols)
-        gbc.gridy = 6;
+        // Row 7: Left: Activity Heatmap (starts Col 0, spans 1 Col), Right: Daily XP Ledger (starts Col 1, spans 3 Cols)
+        gbc.gridy = 7;
         gbc.gridheight = 1; gbc.weighty = 0.5;
         
         gbc.gridx = 0; gbc.gridwidth = 1; gbc.weightx = 1.0;
@@ -1780,7 +1906,7 @@ public class AppFrame extends JFrame {
         // Add double-click listeners to analysis JTables to drill down to session lists
         addTableDoubleClickListener(subjectTable, row -> {
             String subjectName = (String) subjectAnalysisModel.getValueAt(row, 0);
-            List<SessionRecord> rawSessionsList = storageService.loadSessions();
+            List<SessionRecord> rawSessionsList = getSessionsForAnalysis();
             List<SessionRecord> filtered = rawSessionsList.stream()
                 .filter(s -> s.getSubject().equalsIgnoreCase(subjectName))
                 .collect(Collectors.toList());
@@ -1789,7 +1915,7 @@ public class AppFrame extends JFrame {
 
         addTableDoubleClickListener(chapterTable, row -> {
             String rowKey = (String) chapterAnalysisModel.getValueAt(row, 0);
-            List<SessionRecord> rawSessionsList = storageService.loadSessions();
+            List<SessionRecord> rawSessionsList = getSessionsForAnalysis();
             List<SessionRecord> filtered = rawSessionsList.stream()
                 .filter(s -> {
                     String desc = s.getDescription() != null ? s.getDescription() : "";
@@ -1835,8 +1961,10 @@ public class AppFrame extends JFrame {
                         return desc.startsWith("Questions: ") && desc.substring("Questions: ".length()).startsWith("Previous Year Questions");
                     } else if (activityType.equals("Revision (Total)")) {
                         return desc.startsWith("Revision: ");
+                    } else if (activityType.equals("Test Series")) {
+                        return desc.startsWith("Test: ");
                     } else if (activityType.equals("General / Other")) {
-                        return !desc.startsWith("Questions: ") && !desc.startsWith("Revision: ") && !desc.startsWith("Lecture: ");
+                        return !desc.startsWith("Questions: ") && !desc.startsWith("Revision: ") && !desc.startsWith("Lecture: ") && !desc.startsWith("Test: ");
                     }
                     return false;
                 })
@@ -1924,6 +2052,13 @@ public class AppFrame extends JFrame {
             showSessionsDialog("Sessions for Question Topic: " + topicName, filtered);
         });
 
+        addTableDoubleClickListener(testTable, row -> {
+            if (row >= 0 && row < displayedTestSessions.size()) {
+                SessionRecord s = displayedTestSessions.get(row);
+                showSessionsDialog("Test Session Details: " + s.getSubject(), java.util.Collections.singletonList(s));
+            }
+        });
+
         addTableDoubleClickListener(dailyXpTable, row -> {
             String dateStr = (String) dailyXpAnalysisModel.getValueAt(row, 0);
             int parenIdx = dateStr.indexOf(" (");
@@ -1937,7 +2072,7 @@ public class AppFrame extends JFrame {
             } catch (Exception ex) {
                 return;
             }
-            List<SessionRecord> rawSessionsList = storageService.loadSessions();
+            List<SessionRecord> rawSessionsList = getSessionsForAnalysis();
             List<SessionRecord> filtered = rawSessionsList.stream()
                 .filter(s -> s.getStartTime().toLocalDate().equals(targetDate))
                 .collect(Collectors.toList());
@@ -1947,8 +2082,196 @@ public class AppFrame extends JFrame {
         return panel;
     }
 
+    private String getCurrentStopwatchActivityDetail() {
+        String activityType = (String) stopwatchActivityTypeCombo.getSelectedItem();
+        if (activityType == null) activityType = "General";
+        if ("General".equals(activityType)) {
+            return stopwatchActivityField.getText().trim();
+        } else if ("Questions".equals(activityType)) {
+            String qType = (String) stopwatchQuestionTypeCombo.getSelectedItem();
+            Object selectedObj = stopwatchQuestionDescCombo.getSelectedItem();
+            String qDesc = (selectedObj == null || "[Add Custom...]".equals(selectedObj)) ? "" : selectedObj.toString().trim();
+            return "Questions: " + (qType != null ? qType : "Questions") + (qDesc.isEmpty() ? "" : ", " + qDesc);
+        } else if ("Lecture".equals(activityType)) {
+            String ch = stopwatchChapterField.getText().trim();
+            String lec = stopwatchLectureField.getText().trim();
+            return "Lecture: Ch " + ch + ", Lec " + lec;
+        } else if ("Revision".equals(activityType)) {
+            Object selectedObj = stopwatchRevisionTopicCombo.getSelectedItem();
+            String topic = (selectedObj == null || "[Add Custom...]".equals(selectedObj)) ? "" : selectedObj.toString().trim();
+            return "Revision: " + topic;
+        } else if ("Test".equals(activityType)) {
+            String testType = (String) stopwatchTestTypeCombo.getSelectedItem();
+            if (testType == null) testType = "Topic-wise Test";
+            String testName = stopwatchTestNameField.getText().trim();
+            return "Test: " + testType + (testName.isEmpty() ? "" : ", " + testName);
+        }
+        return "";
+    }
+
+    private static int[] parseTestMetrics(String desc) {
+        int asked = 0;
+        int correct = 0;
+        if (desc == null) return new int[]{0, 0};
+        try {
+            int askedIdx = desc.indexOf("Asked: ");
+            if (askedIdx != -1) {
+                int endIdx = desc.indexOf(",", askedIdx);
+                if (endIdx == -1) endIdx = desc.indexOf(")", askedIdx);
+                if (endIdx != -1) {
+                    asked = Integer.parseInt(desc.substring(askedIdx + 7, endIdx).trim());
+                }
+            }
+            int corrIdx = desc.indexOf("Correct: ");
+            if (corrIdx != -1) {
+                int endIdx = desc.indexOf(",", corrIdx);
+                if (endIdx == -1) endIdx = desc.indexOf(")", corrIdx);
+                if (endIdx != -1) {
+                    correct = Integer.parseInt(desc.substring(corrIdx + 9, endIdx).trim());
+                }
+            }
+        } catch (Exception ignored) {}
+        return new int[]{asked, correct};
+    }
+
+    private static String[] parseTestTypeAndName(String desc) {
+        if (desc == null || !desc.startsWith("Test: ")) {
+            return new String[]{"Test", "-"};
+        }
+        String content = desc.substring("Test: ".length());
+        int metaIdx = content.indexOf(" (Asked:");
+        if (metaIdx != -1) {
+            content = content.substring(0, metaIdx);
+        }
+        int commaIdx = content.indexOf(",");
+        if (commaIdx != -1) {
+            String tType = content.substring(0, commaIdx).trim();
+            String tName = content.substring(commaIdx + 1).trim();
+            return new String[]{tType.isEmpty() ? "Test" : tType, tName.isEmpty() ? "-" : tName};
+        }
+        String tType = content.trim();
+        return new String[]{tType.isEmpty() ? "Test" : tType, "-"};
+    }
+
+    private List<SessionRecord> getSessionsForAnalysis() {
+        List<SessionRecord> allSessions = new ArrayList<>(storageService.loadSessions());
+
+        // 1. Synthesize ongoing Stopwatch session if active
+        if (stopwatchStarted && stopwatchSessionStart != null && stopwatchSubject != null && !stopwatchSubject.isBlank()) {
+            long currentElapsedMillis = stopwatchElapsedMillis;
+            if (stopwatchRunning) {
+                currentElapsedMillis += (System.nanoTime() - stopwatchStartNano) / 1_000_000;
+            }
+            long durationSec = Math.max(1, currentElapsedMillis / 1000);
+            String activityDetail = getCurrentStopwatchActivityDetail();
+            LocalDateTime now = LocalDateTime.now();
+
+            if (resumedSession != null && resumedSession.getType() == SessionRecord.SessionType.STOPWATCH) {
+                boolean replaced = false;
+                for (int i = 0; i < allSessions.size(); i++) {
+                    SessionRecord s = allSessions.get(i);
+                    if (s.getStartTime().equals(resumedSession.getStartTime()) &&
+                        s.getSubject().equalsIgnoreCase(resumedSession.getSubject()) &&
+                        s.getType() == resumedSession.getType()) {
+                        int totalPauses = resumedSession.getPauseCount() + currentSessionPauseCount;
+                        allSessions.set(i, new SessionRecord(
+                            SessionRecord.SessionType.STOPWATCH,
+                            stopwatchSubject,
+                            stopwatchSessionStart,
+                            now,
+                            durationSec,
+                            activityDetail.isEmpty() ? resumedSession.getDescription() : activityDetail,
+                            totalPauses,
+                            resumedSession.getQuestionsSolved()
+                        ));
+                        replaced = true;
+                        break;
+                    }
+                }
+                if (!replaced) {
+                    allSessions.add(new SessionRecord(
+                        SessionRecord.SessionType.STOPWATCH,
+                        stopwatchSubject,
+                        stopwatchSessionStart,
+                        now,
+                        durationSec,
+                        activityDetail,
+                        currentSessionPauseCount,
+                        0
+                    ));
+                }
+            } else if (durationSec > 0) {
+                allSessions.add(new SessionRecord(
+                    SessionRecord.SessionType.STOPWATCH,
+                    stopwatchSubject,
+                    stopwatchSessionStart,
+                    now,
+                    durationSec,
+                    activityDetail,
+                    currentSessionPauseCount,
+                    0
+                ));
+            }
+        }
+
+        // 2. Synthesize ongoing Timer session if active
+        if (timerStarted && timerSessionStart != null) {
+            String subject = (String) timerSubjectCombo.getSelectedItem();
+            if (subject == null || subject.isBlank()) subject = "General";
+            long elapsedSec = Math.max(1, timerTotalSeconds - timerRemainingSeconds);
+            LocalDateTime now = LocalDateTime.now();
+
+            if (resumedSession != null && resumedSession.getType() == SessionRecord.SessionType.TIMER) {
+                boolean replaced = false;
+                for (int i = 0; i < allSessions.size(); i++) {
+                    SessionRecord s = allSessions.get(i);
+                    if (s.getStartTime().equals(resumedSession.getStartTime()) &&
+                        s.getSubject().equalsIgnoreCase(resumedSession.getSubject()) &&
+                        s.getType() == resumedSession.getType()) {
+                        long newDuration = resumedSession.getDurationSeconds() + elapsedSec;
+                        int totalPauses = resumedSession.getPauseCount() + currentSessionPauseCount;
+                        allSessions.set(i, new SessionRecord(
+                            SessionRecord.SessionType.TIMER,
+                            subject,
+                            timerSessionStart,
+                            now,
+                            newDuration,
+                            resumedSession.getDescription(),
+                            totalPauses
+                        ));
+                        replaced = true;
+                        break;
+                    }
+                }
+                if (!replaced) {
+                    allSessions.add(new SessionRecord(
+                        SessionRecord.SessionType.TIMER,
+                        subject,
+                        timerSessionStart,
+                        now,
+                        elapsedSec,
+                        resumedSession.getDescription(),
+                        currentSessionPauseCount
+                    ));
+                }
+            } else if (elapsedSec > 0) {
+                allSessions.add(new SessionRecord(
+                    SessionRecord.SessionType.TIMER,
+                    subject,
+                    timerSessionStart,
+                    now,
+                    elapsedSec,
+                    "Timer Session",
+                    currentSessionPauseCount
+                ));
+            }
+        }
+
+        return allSessions;
+    }
+
     private void refreshAnalysis() {
-        List<SessionRecord> rawSessions = storageService.loadSessions();
+        List<SessionRecord> rawSessions = getSessionsForAnalysis();
         
         // Filter based on selected time period
         String period = (String) analysisPeriodCombo.getSelectedItem();
@@ -2072,8 +2395,9 @@ public class AppFrame extends JFrame {
                 if ("Questions".equals(finalTypeFilter)) return desc.startsWith("Questions: ");
                 if ("Revision".equals(finalTypeFilter)) return desc.startsWith("Revision: ");
                 if ("Lecture".equals(finalTypeFilter)) return desc.startsWith("Lecture: ");
+                if ("Test".equals(finalTypeFilter)) return desc.startsWith("Test: ");
                 if ("General".equals(finalTypeFilter)) {
-                    return !desc.startsWith("Questions: ") && !desc.startsWith("Revision: ") && !desc.startsWith("Lecture: ");
+                    return !desc.startsWith("Questions: ") && !desc.startsWith("Revision: ") && !desc.startsWith("Lecture: ") && !desc.startsWith("Test: ");
                 }
                 return true;
             })
@@ -2354,10 +2678,12 @@ public class AppFrame extends JFrame {
         long practiceSec = 0;
         long pyqSec = 0;
         long revisionSec = 0;
+        long testSec = 0;
         long generalSec = 0;
         int dppQ = 0;
         int practiceQ = 0;
         int pyqQ = 0;
+        int testAskedTotal = 0;
         java.util.Map<String, Long> byRevisionTopic = new java.util.HashMap<>();
         java.util.Map<String, Long> byQuestionTopicDuration = new java.util.HashMap<>();
         java.util.Map<String, Integer> byQuestionTopicSolved = new java.util.HashMap<>();
@@ -2448,6 +2774,12 @@ public class AppFrame extends JFrame {
                     if (topic.isEmpty()) topic = "General/Unnamed";
                     byRevisionTopic.put(topic, byRevisionTopic.getOrDefault(topic, 0L) + sec);
                 }
+            } else if (desc.startsWith("Test: ")) {
+                if (matchesActivitySubject) {
+                    testSec += sec;
+                    int[] tm = parseTestMetrics(desc);
+                    testAskedTotal += tm[0];
+                }
             } else if (!desc.startsWith("Lecture: ")) {
                 if (matchesActivitySubject) {
                     generalSec += sec;
@@ -2467,12 +2799,17 @@ public class AppFrame extends JFrame {
         if (pyqQ > 0) {
             pyqAvg = formatAvgQTime((double) pyqSec / pyqQ);
         }
+        String testAvg = "-";
+        if (testAskedTotal > 0) {
+            testAvg = formatAvgQTime((double) testSec / testAskedTotal);
+        }
 
         activityAnalysisModel.setRowCount(0);
         activityAnalysisModel.addRow(new Object[]{"DPP Questions", formatDuration(dppSec), dppQ > 0 ? String.valueOf(dppQ) : "-", dppAvg});
         activityAnalysisModel.addRow(new Object[]{"Practice Book Questions", formatDuration(practiceSec), practiceQ > 0 ? String.valueOf(practiceQ) : "-", practiceAvg});
         activityAnalysisModel.addRow(new Object[]{"Previous Year Questions", formatDuration(pyqSec), pyqQ > 0 ? String.valueOf(pyqQ) : "-", pyqAvg});
         activityAnalysisModel.addRow(new Object[]{"Revision (Total)", formatDuration(revisionSec), "-", "-"});
+        activityAnalysisModel.addRow(new Object[]{"Test Series", formatDuration(testSec), testAskedTotal > 0 ? String.valueOf(testAskedTotal) : "-", testAvg});
         activityAnalysisModel.addRow(new Object[]{"General / Other", formatDuration(generalSec), "-", "-"});
  
         revisionAnalysisModel.setRowCount(0);
@@ -2500,6 +2837,119 @@ public class AppFrame extends JFrame {
                 avgTimeStr
             });
         }
+
+        // Test Series Performance table + summary (filtered by period, Subject, Test Type, and Topic)
+        String testSubFilter = "All Subjects";
+        if (testSubjectFilterCombo != null && testSubjectFilterCombo.getSelectedItem() != null) {
+            testSubFilter = (String) testSubjectFilterCombo.getSelectedItem();
+        }
+        String testTypFilter = "All Tests";
+        if (testTypeFilterCombo != null && testTypeFilterCombo.getSelectedItem() != null) {
+            testTypFilter = (String) testTypeFilterCombo.getSelectedItem();
+        }
+        String testTopFilter = "All Topics";
+        if (testTopicFilterCombo != null) {
+            if (testTopicFilterCombo.getSelectedItem() != null) {
+                testTopFilter = (String) testTopicFilterCombo.getSelectedItem();
+            }
+            java.util.Set<String> allTopics = new java.util.TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+            for (SessionRecord s : rawSessions) {
+                String d = s.getDescription() != null ? s.getDescription() : "";
+                if (d.startsWith("Test: ")) {
+                    String[] parsed = parseTestTypeAndName(d);
+                    if (!"-".equals(parsed[1])) {
+                        for (String tok : parsed[1].split("[,;]")) {
+                            String trimmedTok = tok.trim();
+                            if (!trimmedTok.isEmpty()) {
+                                allTopics.add(trimmedTok);
+                            }
+                        }
+                    }
+                }
+            }
+            java.awt.event.ActionListener[] tListeners = testTopicFilterCombo.getActionListeners();
+            for (java.awt.event.ActionListener l : tListeners) testTopicFilterCombo.removeActionListener(l);
+            DefaultComboBoxModel<String> tModel = new DefaultComboBoxModel<>();
+            tModel.addElement("All Topics");
+            for (String t : allTopics) tModel.addElement(t);
+            testTopicFilterCombo.setModel(tModel);
+            if (allTopics.contains(testTopFilter)) {
+                testTopicFilterCombo.setSelectedItem(testTopFilter);
+            } else {
+                testTopFilter = "All Topics";
+                testTopicFilterCombo.setSelectedIndex(0);
+            }
+            for (java.awt.event.ActionListener l : tListeners) testTopicFilterCombo.addActionListener(l);
+        }
+
+        final String finalTestSub = testSubFilter;
+        final String finalTestTyp = testTypFilter;
+        final String finalTestTop = testTopFilter;
+
+        displayedTestSessions = sessions.stream()
+            .filter(s -> {
+                String d = s.getDescription() != null ? s.getDescription() : "";
+                if (!d.startsWith("Test: ")) return false;
+                if (!"All Subjects".equals(finalTestSub) && !s.getSubject().equalsIgnoreCase(finalTestSub)) return false;
+                String[] parsed = parseTestTypeAndName(d);
+                if (!"All Tests".equals(finalTestTyp) && !parsed[0].equalsIgnoreCase(finalTestTyp)) return false;
+                if (!"All Topics".equals(finalTestTop)) {
+                    boolean matchedTopic = false;
+                    if (!"-".equals(parsed[1])) {
+                        for (String tok : parsed[1].split("[,;]")) {
+                            if (tok.trim().equalsIgnoreCase(finalTestTop)) {
+                                matchedTopic = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!matchedTopic) return false;
+                }
+                return true;
+            })
+            .sorted((a, b) -> b.getStartTime().compareTo(a.getStartTime()))
+            .collect(Collectors.toList());
+
+        testAnalysisModel.setRowCount(0);
+        int sumTestAsked = 0;
+        int sumTestCorrect = 0;
+        long sumTestSec = 0;
+        java.time.format.DateTimeFormatter testDateFmt = java.time.format.DateTimeFormatter.ofPattern("dd MMM yyyy HH:mm");
+
+        for (SessionRecord ts : displayedTestSessions) {
+            String d = ts.getDescription() != null ? ts.getDescription() : "";
+            String[] parsed = parseTestTypeAndName(d);
+            int[] tm = parseTestMetrics(d);
+            int tAsked = tm[0];
+            int tCorrect = tm[1];
+            long tSec = ts.getDurationSeconds();
+
+            sumTestAsked += tAsked;
+            sumTestCorrect += tCorrect;
+            sumTestSec += tSec;
+
+            String accStr = tAsked > 0 ? String.format("%.1f%%", (tCorrect * 100.0) / tAsked) : "-";
+            String avgTStr = tAsked > 0 ? formatAvgQTime((double) tSec / tAsked) : "-";
+
+            testAnalysisModel.addRow(new Object[]{
+                ts.getStartTime().format(testDateFmt),
+                ts.getSubject(),
+                parsed[0],
+                parsed[1],
+                formatDuration(tSec),
+                tAsked > 0 ? String.valueOf(tAsked) : "-",
+                tAsked > 0 ? String.valueOf(tCorrect) : "-",
+                accStr,
+                avgTStr
+            });
+        }
+
+        String totalAccStr = sumTestAsked > 0 ? String.format("%.1f%%", (sumTestCorrect * 100.0) / sumTestAsked) : "-";
+        String totalAvgTStr = sumTestAsked > 0 ? formatAvgQTime((double) sumTestSec / sumTestAsked) : "-";
+        testSummaryLabel.setText(String.format(
+            "Tests Taken: %d | Asked: %d | Correct: %d | Accuracy: %s | Avg Time/Q: %s",
+            displayedTestSessions.size(), sumTestAsked, sumTestCorrect, totalAccStr, totalAvgTStr
+        ));
 
         // Day of Week breakdown (Always Last 7 Days)
         List<SessionRecord> last7DaysSessions = rawSessions.stream()
@@ -2599,7 +3049,7 @@ public class AppFrame extends JFrame {
     }
 
     private List<SessionRecord> getFilteredSessionsForPeriod(String period) {
-        List<SessionRecord> rawSessions = storageService.loadSessions();
+        List<SessionRecord> rawSessions = getSessionsForAnalysis();
         LocalDate today = LocalDate.now();
         return rawSessions.stream()
             .filter(s -> {
@@ -2754,6 +3204,14 @@ public class AppFrame extends JFrame {
             if (!topic.isEmpty()) {
                 detail += " • " + topic;
             }
+        } else if ("Test".equals(activityType)) {
+            String testType = (String) stopwatchTestTypeCombo.getSelectedItem();
+            String testName = stopwatchTestNameField.getText().trim();
+            detail = "Activity: Test (" + (testType != null ? testType : "Test");
+            if (!testName.isEmpty()) {
+                detail += " • " + testName;
+            }
+            detail += ")";
         } else {
             String desc = stopwatchActivityField.getText().trim();
             detail = "Activity: General";
@@ -2932,6 +3390,68 @@ public class AppFrame extends JFrame {
                 storageService.saveLastRevisionTopic(subject, topic);
             }
             activityDetail = "Revision: " + topic;
+        } else if ("Test".equals(activityType)) {
+            String testType = (String) stopwatchTestTypeCombo.getSelectedItem();
+            if (testType == null) testType = "Topic-wise Test";
+            String testName = stopwatchTestNameField.getText().trim();
+            int asked = 0;
+            int correct = 0;
+
+            while (true) {
+                JPanel promptPanel = new JPanel(new GridLayout(2, 2, 8, 8));
+                JTextField askedField = new JTextField(8);
+                JTextField correctField = new JTextField(8);
+                promptPanel.add(new JLabel("Number of Questions Asked:"));
+                promptPanel.add(askedField);
+                promptPanel.add(new JLabel("Number of Questions Correct:"));
+                promptPanel.add(correctField);
+
+                int res = JOptionPane.showConfirmDialog(
+                    this,
+                    promptPanel,
+                    "Test Results",
+                    JOptionPane.OK_CANCEL_OPTION,
+                    JOptionPane.QUESTION_MESSAGE
+                );
+                if (res != JOptionPane.OK_OPTION) {
+                    break;
+                }
+                String aStr = askedField.getText().trim();
+                String cStr = correctField.getText().trim();
+                if (aStr.isEmpty() && cStr.isEmpty()) {
+                    break;
+                }
+                try {
+                    asked = aStr.isEmpty() ? 0 : Integer.parseInt(aStr);
+                    correct = cStr.isEmpty() ? 0 : Integer.parseInt(cStr);
+                    if (asked < 0 || correct < 0) {
+                        JOptionPane.showMessageDialog(this, "Please enter non-negative integers.", "Invalid Input", JOptionPane.WARNING_MESSAGE);
+                        continue;
+                    }
+                    if (asked > 0 && correct > asked) {
+                        JOptionPane.showMessageDialog(this, "Questions correct cannot exceed questions asked.", "Invalid Input", JOptionPane.WARNING_MESSAGE);
+                        continue;
+                    }
+                    break;
+                } catch (NumberFormatException ex) {
+                    JOptionPane.showMessageDialog(this, "Please enter valid integers.", "Invalid Input", JOptionPane.WARNING_MESSAGE);
+                }
+            }
+
+            if (resumedSession != null && resumedSession.getType() == SessionRecord.SessionType.STOPWATCH) {
+                int[] prev = parseTestMetrics(resumedSession.getDescription());
+                asked += prev[0];
+                correct += prev[1];
+            }
+            questionsSolved = asked;
+            String base = "Test: " + testType + (testName.isEmpty() ? "" : ", " + testName);
+            if (asked > 0) {
+                double accuracy = (correct * 100.0) / asked;
+                String avgTimeStr = formatAvgQTime((double) durationSeconds / asked);
+                activityDetail = base + String.format(" (Asked: %d, Correct: %d, Acc: %.1f%%, Avg: %s)", asked, correct, accuracy, avgTimeStr);
+            } else {
+                activityDetail = base;
+            }
         }
 
         if (resumedSession != null && resumedSession.getType() == SessionRecord.SessionType.STOPWATCH) {
@@ -3013,6 +3533,7 @@ public class AppFrame extends JFrame {
         stopwatchSubject = null;
         stopwatchSessionStart = null;
         resumedSession = null;
+        currentSessionPauseCount = 0;
         stopwatchBreakNotificationSent = false;
         stopwatchUiTimer.stop();
         stopwatchTimeLabel.setText("00:00:00");
@@ -3022,6 +3543,8 @@ public class AppFrame extends JFrame {
         stopwatchLectureField.setText("");
         stopwatchQuestionDescCombo.setSelectedIndex(-1);
         stopwatchRevisionTopicCombo.setSelectedIndex(-1);
+        stopwatchTestNameField.setText("");
+        stopwatchTestTypeCombo.setSelectedIndex(0);
         stopwatchActivityTypeCombo.setSelectedIndex(0);
         stopwatchQuestionTypeCombo.setSelectedIndex(0);
         updateStopwatchButtons();
@@ -3097,6 +3620,8 @@ public class AppFrame extends JFrame {
         stopwatchChapterField.setEnabled(!stopwatchStarted);
         stopwatchLectureField.setEnabled(!stopwatchStarted);
         stopwatchRevisionTopicCombo.setEnabled(!stopwatchStarted);
+        stopwatchTestTypeCombo.setEnabled(!stopwatchStarted);
+        stopwatchTestNameField.setEnabled(!stopwatchStarted);
     }
 
     public void startTimer() {
@@ -3182,6 +3707,7 @@ public class AppFrame extends JFrame {
         timerRemainingSeconds = 0;
         timerSessionStart = null;
         resumedSession = null;
+        currentSessionPauseCount = 0;
         timerBreakNotificationSent = false;
         timerTimeLabel.setText("00:00:00");
         updateTimerButtons();
@@ -3585,6 +4111,23 @@ public class AppFrame extends JFrame {
                 revisionSubjectFilterCombo.setSelectedItem(previous);
             } else {
                 revisionSubjectFilterCombo.setSelectedIndex(0);
+            }
+        }
+
+        if (testSubjectFilterCombo != null) {
+            String previous = (String) testSubjectFilterCombo.getSelectedItem();
+            DefaultComboBoxModel<String> model = new DefaultComboBoxModel<>();
+            model.addElement("All Subjects");
+            List<String> sorted = getSubjectsSortedByUsage();
+            for (String subject : sorted) {
+                model.addElement(subject);
+            }
+            testSubjectFilterCombo.setModel(model);
+
+            if (previous != null) {
+                testSubjectFilterCombo.setSelectedItem(previous);
+            } else {
+                testSubjectFilterCombo.setSelectedIndex(0);
             }
         }
     }
@@ -4009,10 +4552,16 @@ public class AppFrame extends JFrame {
     }
 
     public GoalStreakStats calculateGoalStreakStats(LocalDate upToDate) {
+        return calculateGoalStreakStats(upToDate, getSessionsForAnalysis());
+    }
+
+    public GoalStreakStats calculateGoalStreakStats(LocalDate upToDate, List<SessionRecord> sessions) {
         GoalStreakStats stats = new GoalStreakStats();
         stats.dailyGoalMinutes = storageService.loadDailyGoalMinutes();
         
-        List<SessionRecord> sessions = storageService.loadSessions();
+        if (sessions == null) {
+            sessions = getSessionsForAnalysis();
+        }
         
         // Group seconds by date
         java.util.Map<LocalDate, Long> secondsPerDay = new java.util.HashMap<>();
@@ -4484,6 +5033,10 @@ public class AppFrame extends JFrame {
                 Object selectedObj = stopwatchRevisionTopicCombo.getSelectedItem();
                 String topic = (selectedObj == null || "[Add Custom...]".equals(selectedObj)) ? "" : ((String) selectedObj).trim();
                 activityDetail = "Revision: " + topic;
+            } else if ("Test".equals(activityType)) {
+                String testType = (String) stopwatchTestTypeCombo.getSelectedItem();
+                String testName = stopwatchTestNameField.getText().trim();
+                activityDetail = "Test: " + (testType != null ? testType : "Topic-wise Test") + (testName.isEmpty() ? "" : ", " + testName);
             }
 
             ActiveSessionState state = new ActiveSessionState(
@@ -4628,12 +5181,26 @@ public class AppFrame extends JFrame {
         );
 
         if (choice == 0) { // Resume Session
+            SessionRecord.SessionType expectedType = state.getMode() == ActiveSessionState.SessionMode.STOPWATCH
+                ? SessionRecord.SessionType.STOPWATCH : SessionRecord.SessionType.TIMER;
+            SessionRecord existingMatch = storageService.loadSessions().stream()
+                .filter(s -> s.getStartTime().equals(state.getSessionStart()) && s.getType() == expectedType)
+                .findFirst()
+                .orElse(null);
+            this.resumedSession = existingMatch;
+
+            LocalDateTime now = LocalDateTime.now();
+            LocalDateTime lastHeartbeat = state.getLastHeartbeat();
+            java.time.Duration offlineGap = (lastHeartbeat != null && now.isAfter(lastHeartbeat))
+                ? java.time.Duration.between(lastHeartbeat, now)
+                : java.time.Duration.ZERO;
+
             if (state.getMode() == ActiveSessionState.SessionMode.STOPWATCH) {
                 tabs.setSelectedIndex(tabs.indexOfTab("Stopwatch"));
                 stopwatchSubjectCombo.setSelectedItem(state.getSubject());
                 stopwatchSubject = state.getSubject();
                 stopwatchSubjectLabel.setText("Subject: " + stopwatchSubject);
-                stopwatchSessionStart = state.getSessionStart();
+                stopwatchSessionStart = state.getSessionStart().plus(offlineGap);
                 stopwatchElapsedMillis = state.getElapsedSeconds() * 1000;
                 stopwatchStarted = true;
                 stopwatchRunning = false;
@@ -4652,6 +5219,14 @@ public class AppFrame extends JFrame {
                         String rTopic = detail.substring("Revision: ".length()).trim();
                         selectOrAddRevisionTopic(rTopic);
                     }
+                } else if ("Test".equals(state.getActivityType())) {
+                    stopwatchActivityTypeCombo.setSelectedItem("Test");
+                    String detail = state.getActivityDetail();
+                    if (detail != null && detail.startsWith("Test: ")) {
+                        String[] parsed = parseTestTypeAndName(detail);
+                        stopwatchTestTypeCombo.setSelectedItem(parsed[0]);
+                        stopwatchTestNameField.setText("-".equals(parsed[1]) ? "" : parsed[1]);
+                    }
                 } else {
                     stopwatchActivityTypeCombo.setSelectedItem("General");
                     stopwatchActivityField.setText(state.getActivityDetail());
@@ -4664,7 +5239,7 @@ public class AppFrame extends JFrame {
             } else {
                 tabs.setSelectedIndex(tabs.indexOfTab("Timer"));
                 timerSubjectCombo.setSelectedItem(state.getSubject());
-                timerSessionStart = state.getSessionStart();
+                timerSessionStart = state.getSessionStart().plus(offlineGap);
                 timerTotalSeconds = state.getTimerTotalSeconds();
                 timerRemainingSeconds = state.getTimerRemainingSeconds();
                 timerStarted = true;
@@ -4677,11 +5252,14 @@ public class AppFrame extends JFrame {
                 persistCurrentActiveSession();
             }
         } else if (choice == 1) { // Save & Log Now
+            LocalDateTime endTime = state.getLastHeartbeat() != null
+                ? state.getLastHeartbeat()
+                : state.getSessionStart().plusSeconds(state.getElapsedSeconds());
             SessionRecord record = new SessionRecord(
                 state.getMode() == ActiveSessionState.SessionMode.STOPWATCH ? SessionRecord.SessionType.STOPWATCH : SessionRecord.SessionType.TIMER,
                 state.getSubject(),
                 state.getSessionStart(),
-                LocalDateTime.now(),
+                endTime,
                 state.getElapsedSeconds(),
                 state.getActivityDetail(),
                 state.getPauseCount()
@@ -5640,16 +6218,9 @@ public class AppFrame extends JFrame {
         modelLabel.setForeground(Color.GRAY);
         modelSelectionPanel.add(modelLabel);
 
-        JComboBox<String> modelCombo = new JComboBox<>(new String[]{
-            "google/gemma-4-26b-a4b-it:free",
-            "openai/gpt-oss-120b:free",
-            "qwen/qwen3-next-80b-a3b-instruct:free",
-            "nvidia/nemotron-3-super-120b-a12b:free",
-            "qwen/qwen3-coder:free",
-            "meta-llama/llama-3.3-70b-instruct:free"
-        });
+        JComboBox<String> modelCombo = new JComboBox<>(StorageService.AVAILABLE_OPENROUTER_MODELS.toArray(new String[0]));
         modelCombo.setFont(new Font("SansSerif", Font.PLAIN, 11));
-        modelCombo.setPreferredSize(new Dimension(250, 22));
+        modelCombo.setPreferredSize(new Dimension(280, 22));
         
         String savedModel = storageService.loadOpenRouterModel();
         modelCombo.setSelectedItem(savedModel);

@@ -4,6 +4,7 @@
   let subjects = [];
   let sessions = [];
   let activeSession = null;
+  let resumedSession = null;
   let dailyGoalMinutes = 120;
   let currentTheme = 'LIGHT';
 
@@ -44,12 +45,15 @@
   const swQuestionsGroup = document.getElementById('swQuestionsGroup');
   const swLectureGroup = document.getElementById('swLectureGroup');
   const swRevisionGroup = document.getElementById('swRevisionGroup');
+  const swTestGroup = document.getElementById('swTestGroup');
   const swActivityDetail = document.getElementById('swActivityDetail');
   const swQuestionType = document.getElementById('swQuestionType');
   const swQuestionTopic = document.getElementById('swQuestionTopic');
   const swLectureChapter = document.getElementById('swLectureChapter');
   const swLectureNum = document.getElementById('swLectureNum');
   const swRevisionTopic = document.getElementById('swRevisionTopic');
+  const swTestType = document.getElementById('swTestType');
+  const swTestName = document.getElementById('swTestName');
 
   const btnSwStart = document.getElementById('btnSwStart');
   const btnSwPause = document.getElementById('btnSwPause');
@@ -86,6 +90,9 @@
   const analysisRevisionSubjectFilter = document.getElementById('analysisRevisionSubjectFilter');
   const analysisQuestionsSubjectFilter = document.getElementById('analysisQuestionsSubjectFilter');
   const analysisQuestionsTopicFilter = document.getElementById('analysisQuestionsTopicFilter');
+  const analysisTestSubjectFilter = document.getElementById('analysisTestSubjectFilter');
+  const analysisTestTypeFilter = document.getElementById('analysisTestTypeFilter');
+  const analysisTestTopicFilter = document.getElementById('analysisTestTopicFilter');
 
   // Drilldown Modal
   const drilldownSessionsModal = document.getElementById('drilldownSessionsModal');
@@ -106,6 +113,11 @@
   const questionsSolvedCountInput = document.getElementById('questionsSolvedCountInput');
   const btnConfirmQuestions = document.getElementById('btnConfirmQuestions');
   const btnSkipQuestions = document.getElementById('btnSkipQuestions');
+  const testPromptModal = document.getElementById('testPromptModal');
+  const testAskedCountInput = document.getElementById('testAskedCountInput');
+  const testCorrectCountInput = document.getElementById('testCorrectCountInput');
+  const btnConfirmTest = document.getElementById('btnConfirmTest');
+  const btnSkipTest = document.getElementById('btnSkipTest');
 
   // Init
   window.addEventListener('DOMContentLoaded', () => {
@@ -202,12 +214,12 @@
   }
 
   function populateSubjectDropdowns() {
-    const fills = [swSubject, timerSubject, logsSubjectFilter, analysisActivitySubjectFilter, analysisRevisionSubjectFilter, analysisQuestionsSubjectFilter];
+    const fills = [swSubject, timerSubject, logsSubjectFilter, analysisActivitySubjectFilter, analysisRevisionSubjectFilter, analysisQuestionsSubjectFilter, analysisTestSubjectFilter];
     fills.forEach(sel => {
       if (!sel) return;
       const current = sel.value;
       sel.innerHTML = '';
-      if (sel === logsSubjectFilter || sel === analysisActivitySubjectFilter || sel === analysisRevisionSubjectFilter || sel === analysisQuestionsSubjectFilter) {
+      if (sel === logsSubjectFilter || sel === analysisActivitySubjectFilter || sel === analysisRevisionSubjectFilter || sel === analysisQuestionsSubjectFilter || sel === analysisTestSubjectFilter) {
         sel.innerHTML = '<option value="All Subjects">All Subjects</option>';
       }
       subjects.forEach(s => {
@@ -339,6 +351,7 @@
       swQuestionsGroup.classList.add('hidden');
       swLectureGroup.classList.add('hidden');
       swRevisionGroup.classList.add('hidden');
+      if (swTestGroup) swTestGroup.classList.add('hidden');
 
       if (val === 'Questions') {
         swQuestionsGroup.classList.remove('hidden');
@@ -348,6 +361,8 @@
       } else if (val === 'Revision') {
         swRevisionGroup.classList.remove('hidden');
         loadRevisionTopics(swSubject.value);
+      } else if (val === 'Test') {
+        if (swTestGroup) swTestGroup.classList.remove('hidden');
       } else {
         swGeneralGroup.classList.remove('hidden');
       }
@@ -466,6 +481,9 @@
     if (analysisRevisionSubjectFilter) analysisRevisionSubjectFilter.addEventListener('change', renderAnalysis);
     if (analysisQuestionsSubjectFilter) analysisQuestionsSubjectFilter.addEventListener('change', renderAnalysis);
     if (analysisQuestionsTopicFilter) analysisQuestionsTopicFilter.addEventListener('change', renderAnalysis);
+    if (analysisTestSubjectFilter) analysisTestSubjectFilter.addEventListener('change', renderAnalysis);
+    if (analysisTestTypeFilter) analysisTestTypeFilter.addEventListener('change', renderAnalysis);
+    if (analysisTestTopicFilter) analysisTestTopicFilter.addEventListener('change', renderAnalysis);
 
     // Drilldown Sessions Modal
     if (btnCloseDrilldownModal) btnCloseDrilldownModal.addEventListener('click', () => drilldownSessionsModal.classList.add('hidden'));
@@ -476,6 +494,13 @@
   }
 
   // --- Stopwatch Logic ---
+  function syncAnalysisIfActive() {
+    const analysisTabPane = document.getElementById('tab-analysis');
+    if (analysisTabPane && analysisTabPane.classList.contains('active')) {
+      renderAnalysis();
+    }
+  }
+
   function startStopwatch() {
     if (!swStarted) {
       swStarted = true;
@@ -489,6 +514,7 @@
       swElapsedSec++;
       swClock.textContent = formatDuration(swElapsedSec);
       updateGoalWidget();
+      syncAnalysisIfActive();
     }, 1000);
 
     btnSwStart.disabled = true;
@@ -513,6 +539,7 @@
         swElapsedSec++;
         swClock.textContent = formatDuration(swElapsedSec);
         updateGoalWidget();
+        syncAnalysisIfActive();
       }, 1000);
       btnSwPause.textContent = 'Pause';
       btnSwStart.disabled = true;
@@ -535,11 +562,41 @@
         pendingLogAction = (qSolved) => finalizeStopwatchLog(qSolved);
         return;
       }
+    } else if (actType === 'Test' && testPromptModal) {
+      if (testAskedCountInput) testAskedCountInput.value = '';
+      if (testCorrectCountInput) testCorrectCountInput.value = '';
+      testPromptModal.classList.remove('hidden');
+      pendingLogAction = (asked, correct) => finalizeStopwatchLog(asked, correct);
+      return;
     }
-    finalizeStopwatchLog(0);
+    finalizeStopwatchLog(0, 0);
   }
 
-  function finalizeStopwatchLog(questionsSolved) {
+  function parseTestMetrics(desc) {
+    let asked = 0, correct = 0;
+    if (!desc) return { asked, correct };
+    const askedMatch = desc.match(/Asked:\s*(\d+)/);
+    const correctMatch = desc.match(/Correct:\s*(\d+)/);
+    if (askedMatch) asked = parseInt(askedMatch[1], 10) || 0;
+    if (correctMatch) correct = parseInt(correctMatch[1], 10) || 0;
+    return { asked, correct };
+  }
+
+  function parseTestTypeAndName(desc) {
+    if (!desc || !desc.startsWith('Test: ')) return { testType: 'Test', testName: '-' };
+    let content = desc.substring('Test: '.length);
+    const metaIdx = content.indexOf(' (Asked:');
+    if (metaIdx !== -1) content = content.substring(0, metaIdx);
+    const commaIdx = content.indexOf(',');
+    if (commaIdx !== -1) {
+      const tType = content.substring(0, commaIdx).trim();
+      const tName = content.substring(commaIdx + 1).trim();
+      return { testType: tType || 'Test', testName: tName || '-' };
+    }
+    return { testType: content.trim() || 'Test', testName: '-' };
+  }
+
+  function finalizeStopwatchLog(questionsSolved, testCorrectCount = 0) {
     const actType = swActivityType.value;
     let actDetail = '';
     if (actType === 'General') actDetail = swActivityDetail.value.trim();
@@ -547,6 +604,10 @@
     else if (actType === 'Revision') {
       const rTopic = swRevisionTopic.value === '__ADD_NEW__' ? '' : swRevisionTopic.value;
       actDetail = `Revision: ${rTopic}`;
+    } else if (actType === 'Test') {
+      const tType = swTestType ? swTestType.value : 'Topic-wise Test';
+      const tName = swTestName ? swTestName.value.trim() : '';
+      actDetail = `Test: ${tType}${tName ? ', ' + tName : ''}`;
     }
     else if (actType === 'Questions') {
       const qType = swQuestionType.value;
@@ -559,22 +620,52 @@
       }
     }
 
+    const isResumedSw = resumedSession && resumedSession.type === 'STOPWATCH';
+    const totalPauses = isResumedSw ? ((resumedSession.pauseCount || 0) + swPauses) : swPauses;
+    const totalQuestions = isResumedSw ? ((resumedSession.questionsSolved || 0) + questionsSolved) : questionsSolved;
+    const durationSec = Math.max(1, swElapsedSec);
+
+    if (actType === 'Questions' && totalQuestions > 0) {
+      const qType = swQuestionType.value;
+      const qDesc = swQuestionTopic.value === '__ADD_NEW__' ? '' : swQuestionTopic.value;
+      const avg = formatAvgQTime(durationSec / totalQuestions);
+      actDetail = `Questions: ${qType}${qDesc ? ', ' + qDesc : ''} (Solved: ${totalQuestions}, Avg Time: ${avg})`;
+    } else if (actType === 'Test') {
+      const prevMetrics = isResumedSw ? parseTestMetrics(resumedSession.description) : { asked: 0, correct: 0 };
+      const totalAsked = prevMetrics.asked + questionsSolved;
+      const totalCorrect = prevMetrics.correct + testCorrectCount;
+      const tType = swTestType ? swTestType.value : 'Topic-wise Test';
+      const tName = swTestName ? swTestName.value.trim() : '';
+      const base = `Test: ${tType}${tName ? ', ' + tName : ''}`;
+      if (totalAsked > 0) {
+        const acc = ((totalCorrect * 100.0) / totalAsked).toFixed(1);
+        const avg = formatAvgQTime(durationSec / totalAsked);
+        actDetail = `${base} (Asked: ${totalAsked}, Correct: ${totalCorrect}, Acc: ${acc}%, Avg: ${avg})`;
+      } else {
+        actDetail = base;
+      }
+    }
+
     const payload = {
       type: 'STOPWATCH',
       subject: swSubject.value,
       startTime: (swStartTime || new Date()).toISOString(),
       endTime: new Date().toISOString(),
-      durationSeconds: String(Math.max(1, swElapsedSec)),
+      durationSeconds: String(durationSec),
       description: actDetail,
-      pauseCount: String(swPauses),
-      questionsSolved: String(questionsSolved)
+      pauseCount: String(totalPauses),
+      questionsSolved: String(totalQuestions)
     };
+    if (isResumedSw && typeof resumedSession.index === 'number') {
+      payload.index = String(resumedSession.index);
+    }
 
     fetch('/api/sessions', {
-      method: 'POST',
+      method: (isResumedSw && typeof resumedSession.index === 'number') ? 'PUT' : 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify(payload)
     }).then(async () => {
+      resumedSession = null;
       await fetch('/api/active-session', {method: 'DELETE'});
       resetStopwatch();
       const res = await fetch('/api/sessions');
@@ -592,6 +683,7 @@
     swElapsedSec = 0;
     swPauses = 0;
     swStartTime = null;
+    resumedSession = null;
     swClock.textContent = '00:00:00';
     btnSwStart.disabled = false;
     btnSwPause.disabled = true;
@@ -611,6 +703,8 @@
     swLectureChapter.disabled = disabled;
     swLectureNum.disabled = disabled;
     swRevisionTopic.disabled = disabled;
+    if (swTestType) swTestType.disabled = disabled;
+    if (swTestName) swTestName.disabled = disabled;
   }
 
   // --- Timer Logic ---
@@ -639,6 +733,7 @@
       timerRemainingSec--;
       timerClock.textContent = formatDuration(Math.max(0, timerRemainingSec));
       updateGoalWidget();
+      syncAnalysisIfActive();
 
       if (timerRemainingSec <= 0) {
         clearInterval(timerInterval);
@@ -670,6 +765,7 @@
         timerRemainingSec--;
         timerClock.textContent = formatDuration(Math.max(0, timerRemainingSec));
         updateGoalWidget();
+        syncAnalysisIfActive();
         if (timerRemainingSec <= 0) {
           clearInterval(timerInterval);
           timerRunning = false;
@@ -698,22 +794,30 @@
   }
 
   function finalizeTimerLog(elapsedSec) {
+    const isResumedTimer = resumedSession && resumedSession.type === 'TIMER';
+    const totalDuration = isResumedTimer ? ((resumedSession.durationSeconds || 0) + elapsedSec) : elapsedSec;
+    const totalPauses = isResumedTimer ? ((resumedSession.pauseCount || 0) + timerPauses) : timerPauses;
+
     const payload = {
       type: 'TIMER',
       subject: timerSubject.value || 'General',
       startTime: (timerStartTime || new Date()).toISOString(),
       endTime: new Date().toISOString(),
-      durationSeconds: String(elapsedSec),
-      description: 'Timer Session',
-      pauseCount: String(timerPauses),
+      durationSeconds: String(totalDuration),
+      description: isResumedTimer && resumedSession.description ? resumedSession.description : 'Timer Session',
+      pauseCount: String(totalPauses),
       questionsSolved: '0'
     };
+    if (isResumedTimer && typeof resumedSession.index === 'number') {
+      payload.index = String(resumedSession.index);
+    }
 
     fetch('/api/sessions', {
-      method: 'POST',
+      method: (isResumedTimer && typeof resumedSession.index === 'number') ? 'PUT' : 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify(payload)
     }).then(async () => {
+      resumedSession = null;
       await fetch('/api/active-session', {method: 'DELETE'});
       resetTimer();
       const res = await fetch('/api/sessions');
@@ -731,6 +835,7 @@
     timerTotalSec = 0;
     timerRemainingSec = 0;
     timerPauses = 0;
+    resumedSession = null;
     timerClock.textContent = '00:00:00';
     btnTimerStart.disabled = false;
     btnTimerPause.disabled = true;
@@ -806,11 +911,17 @@
 
     btnResumeRecovered.onclick = () => {
       recoveryModal.classList.add('hidden');
+      const startDt = new Date(state.sessionStart);
+      const lastHbDt = state.lastHeartbeat ? new Date(state.lastHeartbeat) : null;
+      const nowDt = new Date();
+      const offlineGapMs = (lastHbDt && nowDt > lastHbDt) ? (nowDt.getTime() - lastHbDt.getTime()) : 0;
+      const adjustedStart = new Date(startDt.getTime() + offlineGapMs);
+
       if (isSw) {
         document.querySelector('[data-tab="stopwatch"]').click();
         swSubject.value = state.subject;
         swSubjectDisplay.textContent = 'Subject: ' + state.subject;
-        swStartTime = new Date(state.sessionStart);
+        swStartTime = adjustedStart;
         swElapsedSec = state.elapsedSeconds;
         swPauses = state.pauseCount;
         swStarted = true;
@@ -826,7 +937,7 @@
         document.querySelector('[data-tab="timer"]').click();
         timerSubject.value = state.subject;
         timerSubjectDisplay.textContent = 'Subject: ' + state.subject;
-        timerStartTime = new Date(state.sessionStart);
+        timerStartTime = adjustedStart;
         timerTotalSec = state.timerTotalSeconds;
         timerRemainingSec = state.timerRemainingSeconds;
         timerPauses = state.pauseCount;
@@ -849,7 +960,7 @@
         type: state.mode,
         subject: state.subject,
         startTime: state.sessionStart,
-        endTime: new Date().toISOString(),
+        endTime: state.lastHeartbeat || new Date().toISOString(),
         durationSeconds: String(state.elapsedSeconds),
         description: state.activityDetail || 'Recovered Session',
         pauseCount: String(state.pauseCount),
@@ -885,6 +996,29 @@
     questionsPromptModal.classList.add('hidden');
     if (pendingLogAction) pendingLogAction(0);
   });
+
+  if (btnConfirmTest) {
+    btnConfirmTest.addEventListener('click', () => {
+      const asked = parseInt(testAskedCountInput ? testAskedCountInput.value : '0', 10) || 0;
+      const correct = parseInt(testCorrectCountInput ? testCorrectCountInput.value : '0', 10) || 0;
+      if (asked < 0 || correct < 0) {
+        alert("Please enter non-negative integers.");
+        return;
+      }
+      if (asked > 0 && correct > asked) {
+        alert("Questions correct cannot exceed questions asked.");
+        return;
+      }
+      testPromptModal.classList.add('hidden');
+      if (pendingLogAction) pendingLogAction(asked, correct);
+    });
+  }
+  if (btnSkipTest) {
+    btnSkipTest.addEventListener('click', () => {
+      testPromptModal.classList.add('hidden');
+      if (pendingLogAction) pendingLogAction(0, 0);
+    });
+  }
 
   // Selected session in logs
   let selectedSessionIndex = null;
@@ -984,11 +1118,64 @@
   }
 
   // --- Analysis Tab Rendering ---
+  function getSessionsForAnalysis() {
+    const list = [...sessions];
+
+    // Synthesize live Stopwatch session if started
+    if (swStarted && swSubject && swSubject.value) {
+      const actType = swActivityType ? swActivityType.value : "General";
+      let actDetail = '';
+      if (actType === 'General') actDetail = swActivityDetail ? swActivityDetail.value.trim() : '';
+      else if (actType === 'Lecture') actDetail = `Lecture: Ch ${swLectureChapter ? swLectureChapter.value.trim() : ''}, Lec ${swLectureNum ? swLectureNum.value.trim() : ''}`;
+      else if (actType === 'Revision') {
+        const rTopic = (swRevisionTopic && swRevisionTopic.value !== '__ADD_NEW__') ? swRevisionTopic.value : '';
+        actDetail = `Revision: ${rTopic}`;
+      } else if (actType === 'Questions') {
+        const qType = swQuestionType ? swQuestionType.value : 'Questions';
+        const qDesc = (swQuestionTopic && swQuestionTopic.value !== '__ADD_NEW__') ? swQuestionTopic.value : '';
+        actDetail = `Questions: ${qType}${qDesc ? ', ' + qDesc : ''}`;
+      } else if (actType === 'Test') {
+        const tType = swTestType ? swTestType.value : 'Topic-wise Test';
+        const tName = swTestName ? swTestName.value.trim() : '';
+        actDetail = `Test: ${tType}${tName ? ', ' + tName : ''}`;
+      }
+
+      list.push({
+        type: 'STOPWATCH',
+        subject: swSubject.value,
+        startTime: (swStartTime || new Date()).toISOString(),
+        endTime: new Date().toISOString(),
+        durationSeconds: Math.max(1, swElapsedSec),
+        description: actDetail,
+        pauseCount: swPauses || 0,
+        questionsSolved: 0
+      });
+    }
+
+    // Synthesize live Timer session if started
+    if (timerStarted && timerSubject && timerSubject.value) {
+      const elapsed = Math.max(1, timerTotalSec - timerRemainingSec);
+      list.push({
+        type: 'TIMER',
+        subject: timerSubject.value,
+        startTime: (timerStartTime || new Date()).toISOString(),
+        endTime: new Date().toISOString(),
+        durationSeconds: elapsed,
+        description: 'Timer Session',
+        pauseCount: timerPauses || 0,
+        questionsSolved: 0
+      });
+    }
+
+    return list;
+  }
+
   function getFilteredSessionsForPeriod(period) {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
 
-    return sessions.filter(s => {
+    const all = getSessionsForAnalysis();
+    return all.filter(s => {
       if (!s.startTime) return false;
       const sDate = new Date(s.startTime);
       sDate.setHours(0, 0, 0, 0);
@@ -1031,8 +1218,9 @@
   function calculateGoalStreakStats(targetDate) {
     const dailyGoalMin = dailyGoalMinutes;
     const secondsPerDay = {};
+    const all = getSessionsForAnalysis();
 
-    sessions.forEach(s => {
+    all.forEach(s => {
       const dStr = s.startTime.substring(0, 10);
       secondsPerDay[dStr] = (secondsPerDay[dStr] || 0) + s.durationSeconds;
     });
@@ -1164,8 +1352,9 @@
       if (typeFilter === "Questions") return desc.startsWith("Questions: ");
       if (typeFilter === "Revision") return desc.startsWith("Revision: ");
       if (typeFilter === "Lecture") return desc.startsWith("Lecture: ");
+      if (typeFilter === "Test") return desc.startsWith("Test: ");
       if (typeFilter === "General") {
-        return !desc.startsWith("Questions: ") && !desc.startsWith("Revision: ") && !desc.startsWith("Lecture: ");
+        return !desc.startsWith("Questions: ") && !desc.startsWith("Revision: ") && !desc.startsWith("Lecture: ") && !desc.startsWith("Test: ");
       }
       return true;
     });
@@ -1300,8 +1489,9 @@
     });
 
     // 5. Subject Breakdown Table (All Time)
+    const allSessionsList = getSessionsForAnalysis();
     const bySubjectAllTime = {};
-    sessions.forEach(s => {
+    allSessionsList.forEach(s => {
       bySubjectAllTime[s.subject] = (bySubjectAllTime[s.subject] || 0) + s.durationSeconds;
     });
     const subBody = document.getElementById('subjectAnalysisBody');
@@ -1311,7 +1501,7 @@
       const tr = document.createElement('tr');
       tr.innerHTML = `<td><b>${sub}</b></td><td>${formatDuration(sec)}</td>`;
       tr.addEventListener('dblclick', () => {
-        const matches = sessions.filter(s => s.subject.toLowerCase() === sub.toLowerCase());
+        const matches = allSessionsList.filter(s => s.subject.toLowerCase() === sub.toLowerCase());
         showSessionsDrilldown(`Sessions for Subject: ${sub}`, matches);
       });
       subBody.appendChild(tr);
@@ -1319,7 +1509,7 @@
 
     // 6. Chapter Breakdown Table (All Time)
     const byChapterAllTime = {};
-    sessions.forEach(s => {
+    allSessionsList.forEach(s => {
       const desc = s.description || "";
       if (desc.startsWith("Lecture: ")) {
         let chName = "Unknown Chapter";
@@ -1339,7 +1529,7 @@
       const tr = document.createElement('tr');
       tr.innerHTML = `<td><b>${key}</b></td><td>${formatDuration(sec)}</td>`;
       tr.addEventListener('dblclick', () => {
-        const matches = sessions.filter(s => {
+        const matches = allSessionsList.filter(s => {
           const desc = s.description || "";
           if (!desc.startsWith("Lecture: ")) return false;
           let chName = "Unknown Chapter";
@@ -1358,8 +1548,8 @@
     // 7. Activity Breakdown Table (Filtered by analysisActivitySubjectFilter)
     const actSubFilter = analysisActivitySubjectFilter ? analysisActivitySubjectFilter.value : "All Subjects";
     const revSubFilter = analysisRevisionSubjectFilter ? analysisRevisionSubjectFilter.value : "All Subjects";
-    let dppSec = 0, practiceSec = 0, pyqSec = 0, revSec = 0, genSec = 0;
-    let dppQ = 0, practiceQ = 0, pyqQ = 0;
+    let dppSec = 0, practiceSec = 0, pyqSec = 0, revSec = 0, testSec = 0, genSec = 0;
+    let dppQ = 0, practiceQ = 0, pyqQ = 0, testAskedTotal = 0;
     const byRevTopic = {};
 
     // 8. Questions Solved by Topic (Filtered by questionsSubjectFilter & questionsTopicFilter)
@@ -1425,6 +1615,12 @@
           if (!topic) topic = "General/Unnamed";
           byRevTopic[topic] = (byRevTopic[topic] || 0) + sec;
         }
+      } else if (desc.startsWith("Test: ")) {
+        if (matchesActSub) {
+          testSec += sec;
+          const tm = parseTestMetrics(desc);
+          testAskedTotal += tm.asked;
+        }
       } else if (!desc.startsWith("Lecture: ")) {
         if (matchesActSub) {
           genSec += sec;
@@ -1439,6 +1635,7 @@
       { name: "Practice Book Questions", sec: practiceSec, q: practiceQ },
       { name: "Previous Year Questions", sec: pyqSec, q: pyqQ },
       { name: "Revision (Total)", sec: revSec, q: 0 },
+      { name: "Test Series", sec: testSec, q: testAskedTotal },
       { name: "General / Other", sec: genSec, q: 0 }
     ];
     activitiesList.forEach(item => {
@@ -1458,7 +1655,8 @@
           if (item.name === "Practice Book Questions") return desc.startsWith("Questions: ") && desc.substring(11).startsWith("Practice Book Questions");
           if (item.name === "Previous Year Questions") return desc.startsWith("Questions: ") && desc.substring(11).startsWith("Previous Year Questions");
           if (item.name === "Revision (Total)") return desc.startsWith("Revision: ");
-          if (item.name === "General / Other") return !desc.startsWith("Questions: ") && !desc.startsWith("Revision: ") && !desc.startsWith("Lecture: ");
+          if (item.name === "Test Series") return desc.startsWith("Test: ");
+          if (item.name === "General / Other") return !desc.startsWith("Questions: ") && !desc.startsWith("Revision: ") && !desc.startsWith("Lecture: ") && !desc.startsWith("Test: ");
           return false;
         });
         showSessionsDrilldown(`Sessions for Activity: ${item.name}`, matches);
@@ -1531,6 +1729,98 @@
       });
       qTopicBody.appendChild(tr);
     });
+
+    // Populate Test Series Performance Table (Separate Box)
+    const testBody = document.getElementById('testAnalysisBody');
+    const testSummaryEl = document.getElementById('testSummaryStats');
+    if (testBody) {
+      const testSubFilter = analysisTestSubjectFilter ? analysisTestSubjectFilter.value : "All Subjects";
+      const testTypeFilter = analysisTestTypeFilter ? analysisTestTypeFilter.value : "All Tests";
+      let testTopicFilter = analysisTestTopicFilter ? analysisTestTopicFilter.value : "All Topics";
+
+      if (analysisTestTopicFilter) {
+        const allTopicsSet = new Set();
+        allSessionsList.forEach(s => {
+          const d = s.description || "";
+          if (d.startsWith("Test: ")) {
+            const p = parseTestTypeAndName(d);
+            if (p.testName && p.testName !== '-') {
+              p.testName.split(/[,;]/).forEach(tok => {
+                const t = tok.trim();
+                if (t) allTopicsSet.add(t);
+              });
+            }
+          }
+        });
+        const sortedTopics = Array.from(allTopicsSet).sort((a, b) => a.localeCompare(b));
+        analysisTestTopicFilter.innerHTML = '<option value="All Topics">All Topics</option>';
+        sortedTopics.forEach(t => {
+          const opt = document.createElement('option');
+          opt.value = t;
+          opt.textContent = t;
+          analysisTestTopicFilter.appendChild(opt);
+        });
+        if (sortedTopics.some(t => t.toLowerCase() === testTopicFilter.toLowerCase())) {
+          analysisTestTopicFilter.value = sortedTopics.find(t => t.toLowerCase() === testTopicFilter.toLowerCase());
+          testTopicFilter = analysisTestTopicFilter.value;
+        } else {
+          analysisTestTopicFilter.value = "All Topics";
+          testTopicFilter = "All Topics";
+        }
+      }
+
+      const testSessions = filteredSessions.filter(s => {
+        const desc = s.description || "";
+        if (!desc.startsWith("Test: ")) return false;
+        if (testSubFilter !== "All Subjects" && s.subject.toLowerCase() !== testSubFilter.toLowerCase()) return false;
+        const parsed = parseTestTypeAndName(desc);
+        if (testTypeFilter !== "All Tests" && parsed.testType.toLowerCase() !== testTypeFilter.toLowerCase()) return false;
+        if (testTopicFilter !== "All Topics") {
+          const tokens = (parsed.testName && parsed.testName !== '-') ? parsed.testName.split(/[,;]/).map(t => t.trim().toLowerCase()) : [];
+          if (!tokens.includes(testTopicFilter.toLowerCase())) return false;
+        }
+        return true;
+      }).sort((a, b) => (b.startTime || '').localeCompare(a.startTime || ''));
+
+      testBody.innerHTML = '';
+      let sumAsked = 0, sumCorrect = 0, sumSec = 0;
+
+      testSessions.forEach(ts => {
+        const parsed = parseTestTypeAndName(ts.description || '');
+        const tm = parseTestMetrics(ts.description || '');
+        const tSec = ts.durationSeconds || 0;
+        sumAsked += tm.asked;
+        sumCorrect += tm.correct;
+        sumSec += tSec;
+
+        const accStr = tm.asked > 0 ? `${((tm.correct * 100.0) / tm.asked).toFixed(1)}%` : '-';
+        const avgStr = tm.asked > 0 ? formatAvgQTime(tSec / tm.asked) : '-';
+        const dateFmt = (ts.startTime || '').replace('T', ' ').substring(0, 16);
+
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td>${dateFmt}</td>
+          <td><b>${ts.subject}</b></td>
+          <td>${parsed.testType}</td>
+          <td>${parsed.testName}</td>
+          <td>${formatDuration(tSec)}</td>
+          <td>${tm.asked > 0 ? tm.asked : '-'}</td>
+          <td>${tm.asked > 0 ? tm.correct : '-'}</td>
+          <td>${accStr}</td>
+          <td>${avgStr}</td>
+        `;
+        tr.addEventListener('dblclick', () => {
+          showSessionsDrilldown(`Test Session Details: ${ts.subject}`, [ts]);
+        });
+        testBody.appendChild(tr);
+      });
+
+      if (testSummaryEl) {
+        const totalAcc = sumAsked > 0 ? `${((sumCorrect * 100.0) / sumAsked).toFixed(1)}%` : '-';
+        const totalAvg = sumAsked > 0 ? formatAvgQTime(sumSec / sumAsked) : '-';
+        testSummaryEl.textContent = `Tests Taken: ${testSessions.length} | Asked: ${sumAsked} | Correct: ${sumCorrect} | Accuracy: ${totalAcc} | Avg Time/Q: ${totalAvg}`;
+      }
+    }
 
     drawAnalysisCharts(filteredSessions, period);
   }
@@ -2040,6 +2330,7 @@
   }
 
   function resumeSession(s) {
+    resumedSession = s;
     const subject = s.subject;
     const durStr = formatDuration(s.durationSeconds);
 
@@ -2098,22 +2389,38 @@
         swQuestionsGroup.classList.add('hidden');
         swLectureGroup.classList.add('hidden');
         swRevisionGroup.classList.remove('hidden');
+        if (swTestGroup) swTestGroup.classList.add('hidden');
         const rTopic = desc.substring("Revision: ".length()).trim();
         loadRevisionTopics(subject).then(() => {
           if (rTopic) swRevisionTopic.value = rTopic;
         });
+      } else if (desc.startsWith("Test: ")) {
+        swActivityType.value = "Test";
+        swGeneralGroup.classList.add('hidden');
+        swQuestionsGroup.classList.add('hidden');
+        swLectureGroup.classList.add('hidden');
+        swRevisionGroup.classList.add('hidden');
+        if (swTestGroup) swTestGroup.classList.remove('hidden');
+        const parsed = parseTestTypeAndName(desc);
+        if (swTestType) swTestType.value = parsed.testType;
+        if (swTestName) swTestName.value = parsed.testName === '-' ? '' : parsed.testName;
       } else {
         swActivityType.value = "General";
         swGeneralGroup.classList.remove('hidden');
         swQuestionsGroup.classList.add('hidden');
         swLectureGroup.classList.add('hidden');
         swRevisionGroup.classList.add('hidden');
+        if (swTestGroup) swTestGroup.classList.add('hidden');
         swActivityDetail.value = desc;
       }
 
-      swStartTime = s.startTime ? new Date(s.startTime) : new Date();
+      const startDt = s.startTime ? new Date(s.startTime) : new Date();
+      const endDt = s.endTime ? new Date(s.endTime) : null;
+      const nowDt = new Date();
+      const offlineGapMs = (endDt && nowDt > endDt) ? (nowDt.getTime() - endDt.getTime()) : 0;
+      swStartTime = new Date(startDt.getTime() + offlineGapMs);
       swElapsedSec = s.durationSeconds;
-      swPauses = s.pauseCount || 0;
+      swPauses = 0;
       swStarted = true;
       swRunning = false;
       swClock.textContent = durStr;
@@ -2133,10 +2440,14 @@
       timerSubject.value = subject;
       timerSubjectDisplay.textContent = 'Subject: ' + subject;
 
-      timerStartTime = s.startTime ? new Date(s.startTime) : new Date();
+      const startDt = s.startTime ? new Date(s.startTime) : new Date();
+      const endDt = s.endTime ? new Date(s.endTime) : null;
+      const nowDt = new Date();
+      const offlineGapMs = (endDt && nowDt > endDt) ? (nowDt.getTime() - endDt.getTime()) : 0;
+      timerStartTime = new Date(startDt.getTime() + offlineGapMs);
       timerTotalSec = s.durationSeconds;
       timerRemainingSec = s.durationSeconds;
-      timerPauses = s.pauseCount || 0;
+      timerPauses = 0;
       timerStarted = true;
       timerRunning = false;
       timerClock.textContent = durStr;

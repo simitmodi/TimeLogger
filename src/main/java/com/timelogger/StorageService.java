@@ -72,7 +72,7 @@ public class StorageService {
         }
     }
 
-    public List<SessionRecord> loadSessions() {
+    public synchronized List<SessionRecord> loadSessions() {
         try {
             if (!Files.exists(sessionsFile)) {
                 return new ArrayList<>();
@@ -97,7 +97,16 @@ public class StorageService {
         }
     }
 
-    public void appendSession(SessionRecord record) {
+    public synchronized void appendSession(SessionRecord record) {
+        List<SessionRecord> existing = loadSessions();
+        for (int i = 0; i < existing.size(); i++) {
+            SessionRecord s = existing.get(i);
+            if (s.getStartTime().equals(record.getStartTime()) && s.getType() == record.getType()) {
+                existing.set(i, record);
+                saveSessions(existing);
+                return;
+            }
+        }
         try {
             Files.writeString(sessionsFile, record.toStorageLine() + System.lineSeparator(), StandardCharsets.UTF_8,
                 StandardOpenOption.CREATE, StandardOpenOption.APPEND);
@@ -106,7 +115,7 @@ public class StorageService {
         }
     }
 
-    public void saveSessions(List<SessionRecord> sessions) {
+    public synchronized void saveSessions(List<SessionRecord> sessions) {
         List<String> lines = sessions.stream()
             .map(SessionRecord::toStorageLine)
             .collect(Collectors.toList());
@@ -397,15 +406,25 @@ public class StorageService {
         }
     }
 
+    public static final List<String> AVAILABLE_OPENROUTER_MODELS = List.of(
+        "nvidia/nemotron-3.5-super-vl:free",
+        "nvidia/nemotron-3-ultra-550b-a55b:free",
+        "google/gemma-4-26b-a4b-it:free"
+    );
+
     public String loadOpenRouterModel() {
         Path file = Paths.get(System.getProperty("user.home"), ".timelogger_openrouter_model");
         try {
             if (!Files.exists(file)) {
-                return "google/gemma-4-26b-a4b-it:free";
+                return AVAILABLE_OPENROUTER_MODELS.get(0);
             }
-            return Files.readString(file, StandardCharsets.UTF_8).trim();
+            String saved = Files.readString(file, StandardCharsets.UTF_8).trim();
+            if (AVAILABLE_OPENROUTER_MODELS.contains(saved)) {
+                return saved;
+            }
+            return AVAILABLE_OPENROUTER_MODELS.get(0);
         } catch (Exception e) {
-            return "google/gemma-4-26b-a4b-it:free";
+            return AVAILABLE_OPENROUTER_MODELS.get(0);
         }
     }
 
