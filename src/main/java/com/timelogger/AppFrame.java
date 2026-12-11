@@ -250,6 +250,7 @@ public class AppFrame extends JFrame {
         }
     };
     private final PieChartPanel subjectPieChart = new PieChartPanel();
+    private final PieChartPanel activityPieChart = new PieChartPanel();
     private final HeatmapPanel heatmapPanel = new HeatmapPanel();
     private final WeeklyBarChartPanel weeklyBarChartPanel = new WeeklyBarChartPanel();
     private final DailyTimelinePanel dailyTimelinePanel = new DailyTimelinePanel();
@@ -1623,6 +1624,10 @@ public class AppFrame extends JFrame {
         chartCard.setBorder(BorderFactory.createTitledBorder("Subject Distribution"));
         chartCard.add(subjectPieChart, BorderLayout.CENTER);
 
+        JPanel activityChartCard = new JPanel(new BorderLayout(8, 8));
+        activityChartCard.setBorder(BorderFactory.createTitledBorder("Activity Distribution"));
+        activityChartCard.add(activityPieChart, BorderLayout.CENTER);
+
         JTable subjectTable = new JTable(subjectAnalysisModel);
         subjectTable.setRowHeight(24);
         JPanel subjectCard = new JPanel(new BorderLayout(8, 8));
@@ -1855,35 +1860,41 @@ public class AppFrame extends JFrame {
         gbc.gridx = 3; gbc.gridwidth = 1; gbc.gridheight = 2; gbc.weightx = 1.0; gbc.weighty = 1.0;
         mainContent.add(chapterCard, gbc);
 
-        // Row 3: By Activity, Questions Solved by Topic, Revision by Topic (various gridwidths)
-        gbc.gridy = 3; gbc.gridheight = 1; gbc.weighty = 0.5;
+        // Row 3: Activity Distribution Pie Chart (Col 0-1) & By Activity Table (Col 2-3)
+        gbc.gridy = 3; gbc.gridheight = 1; gbc.weighty = 0.7;
 
-        gbc.gridx = 0; gbc.gridwidth = 1; gbc.weightx = 1.0;
+        gbc.gridx = 0; gbc.gridwidth = 2; gbc.weightx = 2.0;
+        mainContent.add(activityChartCard, gbc);
+
+        gbc.gridx = 2; gbc.gridwidth = 2; gbc.weightx = 2.0;
         mainContent.add(activityCard, gbc);
 
-        gbc.gridx = 1; gbc.gridwidth = 2; gbc.weightx = 2.0;
+        // Row 4: Questions Solved by Topic (Col 0-2), Revision by Topic (Col 3)
+        gbc.gridy = 4; gbc.gridheight = 1; gbc.weighty = 0.5;
+
+        gbc.gridx = 0; gbc.gridwidth = 3; gbc.weightx = 3.0;
         mainContent.add(questionsTopicCard, gbc);
 
         gbc.gridx = 3; gbc.gridwidth = 1; gbc.weightx = 1.0;
         mainContent.add(revisionCard, gbc);
 
-        // Row 4: Test Series Performance (Spans all 4 columns, 1 row)
-        gbc.gridy = 4;
+        // Row 5: Test Series Performance (Spans all 4 columns, 1 row)
+        gbc.gridy = 5;
         gbc.gridx = 0; gbc.gridwidth = 4; gbc.gridheight = 1; gbc.weightx = 1.0; gbc.weighty = 0.4;
         mainContent.add(testSeriesCard, gbc);
 
-        // Row 5: By Day of Week (Spans all 4 columns, 1 row)
-        gbc.gridy = 5;
+        // Row 6: By Day of Week (Spans all 4 columns, 1 row)
+        gbc.gridy = 6;
         gbc.gridx = 0; gbc.gridwidth = 4; gbc.gridheight = 1; gbc.weightx = 1.0; gbc.weighty = 0.0;
         mainContent.add(dayOfWeekCard, gbc);
 
-        // Row 6: Daily Session Timeline (Spans all 4 columns, 1 row)
-        gbc.gridy = 6;
+        // Row 7: Daily Session Timeline (Spans all 4 columns, 1 row)
+        gbc.gridy = 7;
         gbc.gridx = 0; gbc.gridwidth = 4; gbc.gridheight = 1; gbc.weightx = 1.0; gbc.weighty = 0.0;
         mainContent.add(timelineCard, gbc);
 
-        // Row 7: Left: Activity Heatmap (starts Col 0, spans 1 Col), Right: Daily XP Ledger (starts Col 1, spans 3 Cols)
-        gbc.gridy = 7;
+        // Row 8: Left: Activity Heatmap (starts Col 0, spans 1 Col), Right: Daily XP Ledger (starts Col 1, spans 3 Cols)
+        gbc.gridy = 8;
         gbc.gridheight = 1; gbc.weighty = 0.5;
         
         gbc.gridx = 0; gbc.gridwidth = 1; gbc.weightx = 1.0;
@@ -2635,6 +2646,30 @@ public class AppFrame extends JFrame {
         java.util.Map<String, Long> bySubjectFiltered = sessions.stream()
             .collect(Collectors.groupingBy(SessionRecord::getSubject, Collectors.summingLong(SessionRecord::getDurationSeconds)));
         subjectPieChart.setData(bySubjectFiltered);
+
+        // Activity distribution chart (Filtered)
+        java.util.Map<String, Long> byActivityFiltered = new java.util.LinkedHashMap<>();
+        for (SessionRecord s : sessions) {
+            String d = s.getDescription() != null ? s.getDescription() : "";
+            String cat;
+            if (d.startsWith("Questions: ")) {
+                String qContent = d.substring("Questions: ".length());
+                if (qContent.startsWith("DPP Questions")) cat = "DPP Questions";
+                else if (qContent.startsWith("Practice Book Questions")) cat = "Practice Book";
+                else if (qContent.startsWith("Previous Year Questions")) cat = "Previous Year";
+                else cat = "Questions";
+            } else if (d.startsWith("Lecture: ")) {
+                cat = "Lecture";
+            } else if (d.startsWith("Revision: ")) {
+                cat = "Revision";
+            } else if (d.startsWith("Test: ")) {
+                cat = "Test";
+            } else {
+                cat = "General / Other";
+            }
+            byActivityFiltered.put(cat, byActivityFiltered.getOrDefault(cat, 0L) + s.getDurationSeconds());
+        }
+        activityPieChart.setData(byActivityFiltered);
 
         String mostActive = bySubjectFiltered.entrySet().stream()
             .max(java.util.Map.Entry.comparingByValue())
@@ -5725,6 +5760,8 @@ public class AppFrame extends JFrame {
         return (int) Math.max(0, Math.min(100, score));
     }
 
+    private long lastGoalCheckMillis = 0;
+
     private void checkGoalAchievement(long activeSeconds) {
         LocalDate today = LocalDate.now();
         if (!today.equals(lastGoalCheckDate)) {
@@ -5734,11 +5771,17 @@ public class AppFrame extends JFrame {
 
         if (goalNotificationSentToday) return;
 
+        long nowMillis = System.currentTimeMillis();
+        if (activeSeconds > 0 && (nowMillis - lastGoalCheckMillis) < 1000) {
+            return;
+        }
+        lastGoalCheckMillis = nowMillis;
+
+        // calculateGoalStreakStats() already includes the live active stopwatch/timer session via getSessionsForAnalysis()
         GoalStreakStats stats = calculateGoalStreakStats();
         if (stats.dailyGoalMinutes <= 0) return;
 
-        int totalMinutesToday = stats.todayMinutes + (int)(activeSeconds / 60);
-        if (totalMinutesToday >= stats.dailyGoalMinutes) {
+        if (stats.todayMinutes >= stats.dailyGoalMinutes) {
             sendNotification("Goal Achieved! 🎉", 
                 "You have met your daily goal of " + stats.dailyGoalMinutes + " minutes today!", 
                 TrayIcon.MessageType.INFO);
