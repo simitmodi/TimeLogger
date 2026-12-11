@@ -1947,72 +1947,478 @@
     });
   }
 
-  // --- Scientific Calculator Modal ---
+  // --- Scientific Calculator Modal (Eval-Free GATE Engine) ---
   function initCalculator() {
     const calcModal = document.getElementById('calcModal');
     const btnCalc = document.getElementById('btnCalculator');
     const btnCloseCalc = document.getElementById('btnCloseCalc');
     const calcDisplay = document.getElementById('calcDisplay');
     const calcHistory = document.getElementById('calcHistory');
+    const calcMemIndicator = document.getElementById('calcMemIndicator');
 
     btnCalc.addEventListener('click', () => calcModal.classList.remove('hidden'));
     btnCloseCalc.addEventListener('click', () => calcModal.classList.add('hidden'));
 
-    let expr = '';
+    const OP_META = {
+      ADD: { sym: '+', prec: 1, right: false },
+      SUBTRACT: { sym: '-', prec: 1, right: false },
+      MULTIPLY: { sym: '*', prec: 2, right: false },
+      DIVIDE: { sym: '/', prec: 2, right: false },
+      MOD: { sym: 'mod', prec: 2, right: false },
+      PERCENT: { sym: '%', prec: 2, right: false },
+      POWER: { sym: '^', prec: 3, right: true },
+      YROOT: { sym: 'yroot', prec: 3, right: false },
+      LOG_BASE: { sym: 'logxBasey', prec: 3, right: false }
+    };
 
-    document.querySelectorAll('.c-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const txt = btn.textContent.trim();
-        if (txt === 'C') {
-          expr = '';
-          calcDisplay.value = '0';
-          calcHistory.textContent = '';
-        } else if (txt === '⌫') {
-          expr = expr.slice(0, -1);
-          calcDisplay.value = expr || '0';
-        } else if (txt === '=') {
-          try {
-            const sanitized = expr.replace(/×/g, '*').replace(/÷/g, '/').replace(/π/g, 'Math.PI').replace(/e/g, 'Math.E');
-            const res = eval(sanitized);
-            calcHistory.textContent = expr + ' =';
-            calcDisplay.value = res;
-            expr = String(res);
-          } catch (e) {
-            calcDisplay.value = 'Error';
+    const UNARY_SYM = {
+      SIN: 'sin', COS: 'cos', TAN: 'tan', ASIN: 'asin', ACOS: 'acos', ATAN: 'atan',
+      SINH: 'sinh', COSH: 'cosh', TANH: 'tanh', ASINH: 'asinh', ACOSH: 'acosh', ATANH: 'atanh',
+      LN: 'ln', LOG10: 'log', LOG2: 'log2', SQRT: 'sqrt', CBRT: 'cbrt',
+      FACTORIAL: 'fact', RECIPROCAL: 'recip', SQUARE: 'sqr', CUBE: 'cube',
+      EXP_E: 'exp', POW10: 'pow10', ABS: 'abs'
+    };
+
+    let mode = 'INITIAL'; // INITIAL, MANTISSA, EXPONENT, RESULT, ERROR
+    let angleMode = 'DEG';
+    let mantissa = '0';
+    let expNeg = false;
+    let expDigits = '';
+    let tokens = [];
+    let openParens = 0;
+    let lastResult = 0;
+    let justEvaluated = false;
+    let memoryVal = 0;
+    let hasMem = false;
+
+    function formatNum(n) {
+      if (!Number.isFinite(n)) throw new Error('Overflow');
+      if (Object.is(n, -0) || n === 0) return '0';
+      const abs = Math.abs(n);
+      if (abs > 1e308) throw new Error('Overflow');
+      if (abs < 1e-323) throw new Error('Underflow');
+      if (abs >= 1e16 || abs < 1e-12) {
+        return n.toExponential(12).replace(/\.?0+e/, 'e');
+      }
+      return String(parseFloat(n.toFixed(12)));
+    }
+
+    function evalBinary(op, a, b) {
+      let res;
+      switch (op) {
+        case 'ADD': res = a + b; break;
+        case 'SUBTRACT': res = a - b; break;
+        case 'MULTIPLY': res = a * b; break;
+        case 'DIVIDE': if (b === 0) throw new Error('Divide by Zero'); res = a / b; break;
+        case 'MOD': if (b === 0) throw new Error('Divide by Zero'); res = a % b; break;
+        case 'PERCENT': res = (a * b) / 100.0; break;
+        case 'POWER':
+          if (a === 0 && b < 0) throw new Error('Divide by Zero');
+          if (a < 0 && !Number.isInteger(b)) throw new Error('Math Error');
+          res = Math.pow(a, b);
+          break;
+        case 'YROOT':
+          if (b === 0) throw new Error('Invalid Root');
+          if (a < 0) {
+            if (!Number.isInteger(b) || Math.abs(b % 2) !== 1) throw new Error('Invalid Root');
+            res = -Math.pow(-a, 1 / b);
+          } else {
+            res = Math.pow(a, 1 / b);
           }
-        } else if (txt === 'sin') {
-          expr += 'Math.sin(';
-          calcDisplay.value = expr;
-        } else if (txt === 'cos') {
-          expr += 'Math.cos(';
-          calcDisplay.value = expr;
-        } else if (txt === 'tan') {
-          expr += 'Math.tan(';
-          calcDisplay.value = expr;
-        } else if (txt === '√') {
-          expr += 'Math.sqrt(';
-          calcDisplay.value = expr;
-        } else if (txt === 'ln') {
-          expr += 'Math.log(';
-          calcDisplay.value = expr;
-        } else if (txt === 'log') {
-          expr += 'Math.log10(';
-          calcDisplay.value = expr;
-        } else if (txt === 'x²') {
-          expr += '**2';
-          calcDisplay.value = expr;
-        } else {
-          expr += txt;
-          calcDisplay.value = expr;
+          break;
+        case 'LOG_BASE':
+          if (a <= 0 || b <= 0 || b === 1) throw new Error('Invalid Logarithm');
+          res = Math.log(a) / Math.log(b);
+          break;
+        default: throw new Error('Syntax Error');
+      }
+      if (Number.isNaN(res)) throw new Error('Math Error');
+      if (!Number.isFinite(res)) throw new Error('Overflow');
+      return res;
+    }
+
+    function evalUnary(op, x) {
+      const deg = angleMode === 'DEG';
+      let res;
+      switch (op) {
+        case 'SIN': res = deg ? Math.sin((x * Math.PI) / 180) : Math.sin(x); if (Math.abs(res) < 1e-15) res = 0; break;
+        case 'COS': res = deg ? Math.cos((x * Math.PI) / 180) : Math.cos(x); if (Math.abs(res) < 1e-15) res = 0; break;
+        case 'TAN':
+          if (deg && Math.abs(((x % 180) + 180) % 180 - 90) < 1e-12) throw new Error('Invalid Input');
+          res = deg ? Math.tan((x * Math.PI) / 180) : Math.tan(x);
+          if (Math.abs(res) > 1e15) throw new Error('Invalid Input');
+          if (Math.abs(res) < 1e-15) res = 0;
+          break;
+        case 'ASIN': if (x < -1 || x > 1) throw new Error('Invalid Input'); res = deg ? (Math.asin(x) * 180) / Math.PI : Math.asin(x); break;
+        case 'ACOS': if (x < -1 || x > 1) throw new Error('Invalid Input'); res = deg ? (Math.acos(x) * 180) / Math.PI : Math.acos(x); break;
+        case 'ATAN': res = deg ? (Math.atan(x) * 180) / Math.PI : Math.atan(x); break;
+        case 'SINH': res = Math.sinh(x); break;
+        case 'COSH': res = Math.cosh(x); break;
+        case 'TANH': res = Math.tanh(x); break;
+        case 'ASINH': res = Math.asinh(x); break;
+        case 'ACOSH': if (x < 1) throw new Error('Math Error'); res = Math.acosh(x); break;
+        case 'ATANH': if (x <= -1 || x >= 1) throw new Error('Math Error'); res = Math.atanh(x); break;
+        case 'LN': if (x <= 0) throw new Error('Invalid Logarithm'); res = Math.log(x); break;
+        case 'LOG10': if (x <= 0) throw new Error('Invalid Logarithm'); res = Math.log10(x); break;
+        case 'LOG2': if (x <= 0) throw new Error('Invalid Logarithm'); res = Math.log2(x); break;
+        case 'SQRT': if (x < 0) throw new Error('Math Error'); res = Math.sqrt(x); break;
+        case 'CBRT': res = Math.cbrt(x); break;
+        case 'FACTORIAL':
+          if (x < 0 || !Number.isInteger(x)) throw new Error('Invalid Factorial');
+          if (x > 170) throw new Error('Overflow');
+          res = 1;
+          for (let i = 2; i <= x; i++) res *= i;
+          break;
+        case 'RECIPROCAL': if (x === 0) throw new Error('Divide by Zero'); res = 1 / x; break;
+        case 'SQUARE': res = x * x; break;
+        case 'CUBE': res = x * x * x; break;
+        case 'EXP_E': res = Math.exp(x); if (res === 0) throw new Error('Underflow'); break;
+        case 'POW10': res = Math.pow(10, x); if (res === 0) throw new Error('Underflow'); break;
+        case 'ABS': res = Math.abs(x); break;
+        default: throw new Error('Syntax Error');
+      }
+      if (Number.isNaN(res)) throw new Error('Math Error');
+      if (!Number.isFinite(res)) throw new Error('Overflow');
+      return res;
+    }
+
+    function evalTokens(toks) {
+      if (!toks.length) throw new Error('Syntax Error');
+      const out = [], ops = [];
+      let expectOp = true;
+      for (const t of toks) {
+        if (t.type === 'val') {
+          if (!expectOp) throw new Error('Syntax Error');
+          out.push(t);
+          expectOp = false;
+        } else if (t.type === 'paren' && t.open) {
+          if (!expectOp) throw new Error('Syntax Error');
+          ops.push(t);
+          expectOp = true;
+        } else if (t.type === 'paren' && !t.open) {
+          if (expectOp) throw new Error('Syntax Error');
+          let found = false;
+          while (ops.length) {
+            const top = ops.pop();
+            if (top.type === 'paren' && top.open) { found = true; break; }
+            out.push(top);
+          }
+          if (!found) throw new Error('Syntax Error');
+          expectOp = false;
+        } else if (t.type === 'op') {
+          if (expectOp) throw new Error('Syntax Error');
+          const m1 = OP_META[t.op];
+          while (ops.length && ops[ops.length - 1].type === 'op') {
+            const m2 = OP_META[ops[ops.length - 1].op];
+            if ((!m1.right && m1.prec <= m2.prec) || (m1.right && m1.prec < m2.prec)) out.push(ops.pop());
+            else break;
+          }
+          ops.push(t);
+          expectOp = true;
         }
-      });
+      }
+      if (expectOp) throw new Error('Syntax Error');
+      while (ops.length) {
+        const top = ops.pop();
+        if (top.type === 'paren') throw new Error('Syntax Error');
+        out.push(top);
+      }
+      const st = [];
+      for (const t of out) {
+        if (t.type === 'val') st.push(t.val);
+        else {
+          const r = st.pop(), l = st.pop();
+          st.push(evalBinary(t.op, l, r));
+        }
+      }
+      return st[0];
+    }
+
+    function histText(toks) {
+      return toks.map(t => t.type === 'val' ? t.text : t.type === 'op' ? OP_META[t.op].sym : (t.open ? '(' : ')')).join('');
+    }
+
+    function currentVal() {
+      if (mode === 'RESULT') return lastResult;
+      if (mode === 'EXPONENT') {
+        const str = `${mantissa}e${expNeg ? '-' : ''}${expDigits || '0'}`;
+        const v = Number(str);
+        if (!Number.isFinite(v)) throw new Error('Overflow');
+        return v;
+      }
+      const v = Number(mantissa);
+      if (!Number.isFinite(v)) throw new Error('Overflow');
+      return v;
+    }
+
+    function syncUI(upperText) {
+      if (upperText !== undefined) calcHistory.textContent = upperText;
+      if (calcMemIndicator) calcMemIndicator.textContent = hasMem ? 'M' : '';
+    }
+
+    function pressKey(key) {
+      if (key === 'CLEAR') {
+        mode = 'INITIAL'; mantissa = '0'; expNeg = false; expDigits = '';
+        tokens = []; openParens = 0; lastResult = 0; justEvaluated = false;
+        calcDisplay.value = '0'; syncUI('');
+        return;
+      }
+      if (mode === 'ERROR') return;
+      try {
+        if (key.startsWith('DIGIT_')) {
+          const d = key.slice(6);
+          if (mode === 'RESULT') {
+            if (justEvaluated || !tokens.length || tokens[tokens.length - 1].type !== 'op') { tokens = []; openParens = 0; calcHistory.textContent = ''; }
+            justEvaluated = false; mantissa = d; mode = 'MANTISSA';
+          } else if (mode === 'EXPONENT') {
+            if (expDigits.length < 3) expDigits = expDigits === '0' ? d : expDigits + d;
+            calcDisplay.value = `${mantissa}e${expNeg ? '-' : '+'}${expDigits || '0'}`;
+            return;
+          } else if (mode === 'INITIAL') {
+            mantissa = d; mode = 'MANTISSA';
+          } else {
+            mantissa = (mantissa === '0') ? d : (mantissa === '-0' ? '-' + d : mantissa + d);
+          }
+          calcDisplay.value = mantissa;
+        } else if (key === 'DECIMAL') {
+          if (mode === 'EXPONENT') return;
+          if (mode === 'RESULT') {
+            if (justEvaluated || !tokens.length || tokens[tokens.length - 1].type !== 'op') { tokens = []; openParens = 0; calcHistory.textContent = ''; }
+            justEvaluated = false; mantissa = '0.'; mode = 'MANTISSA';
+          } else if (mode === 'INITIAL') {
+            mantissa = '0.'; mode = 'MANTISSA';
+          } else if (!mantissa.includes('.')) {
+            mantissa += '.';
+          }
+          calcDisplay.value = mantissa;
+        } else if (key === 'BACKSPACE') {
+          if (mode === 'EXPONENT') {
+            if (expDigits.length) {
+              expDigits = expDigits.slice(0, -1);
+              calcDisplay.value = `${mantissa}e${expNeg ? '-' : '+'}${expDigits || '0'}`;
+            } else {
+              expNeg = false; mode = 'MANTISSA'; calcDisplay.value = mantissa;
+            }
+          } else if (mode === 'MANTISSA') {
+            mantissa = mantissa.slice(0, -1);
+            if (!mantissa || mantissa === '-') { mantissa = '0'; mode = 'INITIAL'; }
+            calcDisplay.value = mantissa;
+          }
+        } else if (key === 'NEGATE') {
+          if (mode === 'EXPONENT') {
+            expNeg = !expNeg;
+            calcDisplay.value = `${mantissa}e${expNeg ? '-' : '+'}${expDigits || '0'}`;
+          } else if (mode === 'RESULT') {
+            if (lastResult !== 0) {
+              lastResult = -lastResult;
+              const f = formatNum(lastResult);
+              mantissa = f; calcDisplay.value = f;
+              if (justEvaluated) { tokens = [{ type: 'val', val: lastResult, text: f }]; justEvaluated = false; syncUI(f); }
+              else if (tokens.length && tokens[tokens.length - 1].type === 'val') { tokens[tokens.length - 1] = { type: 'val', val: lastResult, text: f }; syncUI(histText(tokens)); }
+            }
+          } else if (mantissa !== '0') {
+            mantissa = mantissa.startsWith('-') ? mantissa.slice(1) : '-' + mantissa;
+            calcDisplay.value = mantissa;
+          }
+        } else if (key === 'EXP_SCI') {
+          if (mode === 'EXPONENT') return;
+          if (mode === 'RESULT') {
+            if (justEvaluated || !tokens.length || tokens[tokens.length - 1].type !== 'op') { tokens = []; openParens = 0; calcHistory.textContent = ''; }
+            mantissa = formatNum(lastResult);
+          }
+          justEvaluated = false; expNeg = false; expDigits = ''; mode = 'EXPONENT';
+          calcDisplay.value = `${mantissa}e+0`;
+        } else if (key === 'PI' || key === 'E' || key === 'MR') {
+          if (justEvaluated || (tokens.length && tokens[tokens.length - 1].type !== 'op' && !(tokens[tokens.length - 1].type === 'paren' && tokens[tokens.length - 1].open))) {
+            tokens = []; openParens = 0;
+          }
+          justEvaluated = false;
+          lastResult = key === 'PI' ? Math.PI : key === 'E' ? Math.E : memoryVal;
+          const f = formatNum(lastResult);
+          mantissa = f; expNeg = false; expDigits = ''; mode = 'RESULT';
+          calcDisplay.value = f; syncUI(histText(tokens));
+        } else if (key === 'MC') { memoryVal = 0; hasMem = false; syncUI(); }
+        else if (key === 'MS') { const v = currentVal(); memoryVal = v; hasMem = true; lastResult = v; mode = 'RESULT'; justEvaluated = true; syncUI(); }
+        else if (key === 'M_PLUS') { const v = currentVal(); memoryVal += v; hasMem = true; lastResult = v; mode = 'RESULT'; justEvaluated = true; syncUI(); }
+        else if (key === 'M_MINUS') { const v = currentVal(); memoryVal -= v; hasMem = true; lastResult = v; mode = 'RESULT'; justEvaluated = true; syncUI(); }
+        else if (key === 'OPEN_PAREN') {
+          if (justEvaluated || (tokens.length && (tokens[tokens.length - 1].type === 'val' || (tokens[tokens.length - 1].type === 'paren' && !tokens[tokens.length - 1].open)))) {
+            tokens = []; openParens = 0;
+          }
+          justEvaluated = false; tokens.push({ type: 'paren', open: true }); openParens++;
+          mantissa = '0'; expNeg = false; expDigits = ''; mode = 'INITIAL';
+          syncUI(histText(tokens));
+        } else if (key === 'CLOSE_PAREN') {
+          if (openParens <= 0 || !tokens.length) throw new Error('Syntax Error');
+          const last = tokens[tokens.length - 1];
+          if (last.type === 'op' || (last.type === 'paren' && last.open)) {
+            const v = currentVal();
+            tokens.push({ type: 'val', val: v, text: formatNum(v) });
+          }
+          tokens.push({ type: 'paren', open: false }); openParens--;
+          mantissa = '0'; expNeg = false; expDigits = ''; mode = 'RESULT';
+          syncUI(histText(tokens));
+        } else if (OP_META[key]) {
+          if (justEvaluated) {
+            tokens = [{ type: 'val', val: lastResult, text: formatNum(lastResult) }, { type: 'op', op: key }];
+            justEvaluated = false;
+          } else if (!tokens.length) {
+            const v = currentVal();
+            tokens.push({ type: 'val', val: v, text: formatNum(v) }, { type: 'op', op: key });
+          } else {
+            const last = tokens[tokens.length - 1];
+            if (last.type === 'op' && (mode === 'INITIAL' || mode === 'RESULT')) {
+              tokens[tokens.length - 1] = { type: 'op', op: key };
+            } else if (last.type === 'op' || (last.type === 'paren' && last.open)) {
+              const v = currentVal();
+              tokens.push({ type: 'val', val: v, text: formatNum(v) }, { type: 'op', op: key });
+            } else if (mode === 'MANTISSA' || mode === 'EXPONENT') {
+              const v = currentVal();
+              tokens = [{ type: 'val', val: v, text: formatNum(v) }, { type: 'op', op: key }];
+              openParens = 0;
+            } else {
+              tokens.push({ type: 'op', op: key });
+            }
+          }
+          mantissa = '0'; expNeg = false; expDigits = ''; mode = 'INITIAL';
+          syncUI(histText(tokens));
+        } else if (UNARY_SYM[key]) {
+          if (justEvaluated) {
+            const r = evalUnary(key, lastResult);
+            const f = formatNum(r);
+            tokens = [{ type: 'val', val: r, text: `${UNARY_SYM[key]}(${formatNum(lastResult)})` }];
+            lastResult = r; mantissa = f; mode = 'RESULT'; justEvaluated = false;
+            calcDisplay.value = f; syncUI(histText(tokens));
+          } else if (tokens.length && tokens[tokens.length - 1].type === 'val' && mode === 'RESULT') {
+            const prev = tokens[tokens.length - 1];
+            const r = evalUnary(key, prev.val);
+            const f = formatNum(r);
+            tokens[tokens.length - 1] = { type: 'val', val: r, text: `${UNARY_SYM[key]}(${prev.text})` };
+            lastResult = r; mantissa = f; mode = 'RESULT';
+            calcDisplay.value = f; syncUI(histText(tokens));
+          } else {
+            const v = currentVal();
+            const r = evalUnary(key, v);
+            const f = formatNum(r);
+            const h = `${UNARY_SYM[key]}(${formatNum(v)})`;
+            if (tokens.length && (tokens[tokens.length - 1].type === 'op' || (tokens[tokens.length - 1].type === 'paren' && tokens[tokens.length - 1].open))) {
+              tokens.push({ type: 'val', val: r, text: h });
+            } else {
+              tokens = [{ type: 'val', val: r, text: h }]; openParens = 0;
+            }
+            lastResult = r; mantissa = f; expNeg = false; expDigits = ''; mode = 'RESULT';
+            calcDisplay.value = f; syncUI(histText(tokens));
+          }
+        } else if (key === 'EQUALS') {
+          if (!tokens.length) {
+            const v = currentVal();
+            lastResult = v; const f = formatNum(v);
+            mantissa = f; mode = 'RESULT'; justEvaluated = true;
+            calcDisplay.value = f; syncUI(f);
+            return;
+          }
+          const last = tokens[tokens.length - 1];
+          if (last.type === 'op' || (last.type === 'paren' && last.open)) {
+            const v = currentVal();
+            tokens.push({ type: 'val', val: v, text: formatNum(v) });
+          }
+          const r = evalTokens(tokens);
+          const f = formatNum(r);
+          lastResult = r; mantissa = f; expNeg = false; expDigits = ''; mode = 'RESULT'; justEvaluated = true;
+          calcDisplay.value = f; syncUI(histText(tokens));
+        }
+      } catch (err) {
+        mode = 'ERROR';
+        calcDisplay.value = err.message || 'Math Error';
+      }
+    }
+
+    document.querySelectorAll('#calcModal .c-btn[data-key]').forEach(btn => {
+      btn.addEventListener('click', () => pressKey(btn.dataset.key));
+    });
+    document.querySelectorAll('#calcModal input[name="calcAngleMode"]').forEach(radio => {
+      radio.addEventListener('change', () => { angleMode = radio.value; });
     });
   }
 
-  // --- Analysis Visual Charts (Day of Week & Daily Timeline) ---
+  // --- Analysis Visual Charts (Day of Week, Daily Timeline & Activity Pie) ---
   function drawAnalysisCharts(filteredSessions, period) {
     drawDayOfWeekChart(filteredSessions);
     drawDailyTimelineChart(filteredSessions, period);
+    drawActivityPieChart(filteredSessions);
+  }
+
+  function drawActivityPieChart(sess) {
+    const canvas = document.getElementById('activityPieChart');
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    const isDark = currentTheme === 'DARK' || currentTheme === 'HIGH_CONTRAST';
+    const textColor = isDark ? '#ffffff' : '#333333';
+
+    const byAct = {};
+    let total = 0;
+    sess.forEach(s => {
+      const d = s.description || '';
+      let cat = 'General / Other';
+      if (d.startsWith('Questions: ')) {
+        const q = d.substring('Questions: '.length);
+        if (q.startsWith('DPP Questions')) cat = 'DPP Questions';
+        else if (q.startsWith('Practice Book Questions')) cat = 'Practice Book';
+        else if (q.startsWith('Previous Year Questions')) cat = 'Previous Year';
+        else cat = 'Questions';
+      } else if (d.startsWith('Lecture: ')) cat = 'Lecture';
+      else if (d.startsWith('Revision: ')) cat = 'Revision';
+      else if (d.startsWith('Test: ')) cat = 'Test';
+      const sec = s.durationSeconds || 0;
+      if (sec > 0) {
+        byAct[cat] = (byAct[cat] || 0) + sec;
+        total += sec;
+      }
+    });
+
+    const entries = Object.entries(byAct).sort((a, b) => b[1] - a[1]);
+    if (total <= 0 || entries.length === 0) {
+      ctx.fillStyle = textColor;
+      ctx.font = '12px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('No data for this period.', w / 2, h / 2);
+      return;
+    }
+
+    const palette = ['#0078d4', '#107c10', '#d83b01', '#5c2d91', '#008272', '#ffb900', '#e3008c'];
+    const cx = Math.min(w * 0.28, h * 0.48) + 12;
+    const cy = h / 2;
+    const radius = Math.min(cx - 16, cy - 14);
+    let startAngle = -Math.PI / 2;
+
+    entries.forEach(([label, sec], idx) => {
+      const sliceAngle = (sec / total) * 2 * Math.PI;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, radius, startAngle, startAngle + sliceAngle);
+      ctx.closePath();
+      ctx.fillStyle = palette[idx % palette.length];
+      ctx.fill();
+      startAngle += sliceAngle;
+    });
+
+    // Legend
+    const legX = cx + radius + 24;
+    let legY = Math.max(20, cy - (entries.length * 20) / 2);
+    ctx.font = '12px sans-serif';
+    ctx.textAlign = 'left';
+    entries.forEach(([label, sec], idx) => {
+      const pct = ((sec / total) * 100).toFixed(1);
+      ctx.fillStyle = palette[idx % palette.length];
+      ctx.fillRect(legX, legY - 10, 12, 12);
+      ctx.fillStyle = textColor;
+      ctx.fillText(`${label} (${pct}%)`, legX + 18, legY);
+      legY += 20;
+    });
   }
 
   function drawDayOfWeekChart(sess) {

@@ -12,11 +12,11 @@ A premium, feature-rich Java Swing desktop application designed for study tracki
 * **Minimize-to-Tray**: Runs quietly in the system tray when minimized. Double-click the tray icon to restore, or right-click for quick tray actions (Pause, Resume, Stop & Log, Exit).
 
 ### 🧮 2. Embedded GATE Virtual Scientific Calculator
-* **Automatic Pop-up**: Automatically opens when choosing `Practice Book Questions` or `Previous Year Questions` to assist numerical solving.
-* **Strict Postfix Mechanics**: Aligned with the official GATE Virtual Calculator (e.g., enter `30` then click `sin` for postfix execution).
-* **High-Precision Output**: Computes and formats answers with **up to 16 decimal places** (e.g. `1/3` yields exactly `0.3333333333333333`) using exact `BigDecimal` scaling.
-* **Optimized Hitboxes**: Placed in an expanded **820x540 pixel** frame with right-aligned displays and dynamically scaled bold button fonts (up to size 20) for easy clicking.
-* **Security & Re-opening**: Keyboard inputs are completely blocked (mouse-clicks only to prevent accidental editor typing). Can be closed to see the timer and manually reopened using the custom blue vector-icon **Calculator** button.
+* **Strict Postfix Mechanics**: Aligned with the official TCS iON GATE Virtual Calculator (e.g., enter `30` then click `sin` for postfix execution, `200 → % → 10 → = → 20`, `17 → mod → 5 → = → 2`, `1.5 → Exp → 3 → = → 1500`, `8 → ʸ√x → 3 → = → 2`, `8 → logʸx → 2 → = → 3`).
+* **Hybrid Precision Engine**: Exact `BigDecimal` (`MathContext.DECIMAL128`) arithmetic for `+`, `-`, `*`, `/`, `%`, `mod`, integer powers, and exact integer factorials (`0!–170!`), paired with numerically stable transcendental evaluation and `CalculatorFormatter` output formatting (up to 14 decimal places, scientific notation outside `[1e-12, 1e16)`).
+* **Typed Error Model**: Intercepts division by zero, invalid domains, invalid factorials (`< 0` or fractional), invalid logarithms/roots, overflow (`> 1e308`), and underflow (`< 1e-323`) with controlled error states instead of leaking `Infinity` or `NaN`.
+* **Optimized Hitboxes & Memory Indicator**: Placed in an **820x540 pixel** frame with dual right-aligned displays, an `M` memory indicator, and `Deg`/`Rad` mode selection.
+* **Mouse-Only Security & Re-opening**: Keyboard input is blocked while the calculator dialog is active (without blocking TimeLogger shortcuts when closed), and the minimize button hides only the calculator without minimizing the main timer window.
 
 ### 🎮 3. Gamified XP Points Engine (Integer-Only)
 * **XP Formula**: Earn **`+1 XP`** for every 1 minute of active study tracked, and deduct **`-0.25 XP`** (calculated using rounded daily sums) for every 1 minute spent on mid-session pauses/breaks.

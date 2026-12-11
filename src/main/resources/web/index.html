@@ -314,6 +314,16 @@
             <canvas id="dailyTimelineChart" width="500" height="160"></canvas>
           </div>
         </div>
+
+        <div class="card chart-card">
+          <div class="card-header-row">
+            <h3>Activity Distribution</h3>
+            <span class="table-hint">Time share by activity</span>
+          </div>
+          <div class="chart-canvas-container">
+            <canvas id="activityPieChart" width="500" height="180"></canvas>
+          </div>
+        </div>
       </div>
 
       <div class="analysis-tables-grid">
@@ -823,47 +833,89 @@
   <div class="modal-overlay hidden" id="calcModal">
     <div class="modal-box calc-box">
       <div class="calc-header">
-        <span>Scientific Calculator</span>
+        <span>Scientific Calculator (GATE)</span>
         <button class="calc-close" id="btnCloseCalc">✕</button>
       </div>
       <div class="calc-body">
         <div class="calc-history" id="calcHistory"></div>
-        <input type="text" class="calc-display" id="calcDisplay" readonly value="0">
+        <div class="calc-display-row">
+          <span class="calc-mem-ind" id="calcMemIndicator"></span>
+          <input type="text" class="calc-display" id="calcDisplay" readonly value="0">
+        </div>
         <div class="calc-keypad">
-          <button class="c-btn fn">sin</button>
-          <button class="c-btn fn">cos</button>
-          <button class="c-btn fn">tan</button>
-          <button class="c-btn fn">ln</button>
-          <button class="c-btn fn">log</button>
-          <button class="c-btn fn">√</button>
-          <button class="c-btn fn">x²</button>
-          <button class="c-btn fn">xʸ</button>
-          <button class="c-btn fn">π</button>
-          <button class="c-btn fn">e</button>
-          <button class="c-btn op">(</button>
-          <button class="c-btn op">)</button>
-          <button class="c-btn op">C</button>
-          <button class="c-btn op">⌫</button>
-          <button class="c-btn op">÷</button>
-          <button class="c-btn num">7</button>
-          <button class="c-btn num">8</button>
-          <button class="c-btn num">9</button>
-          <button class="c-btn op">×</button>
-          <button class="c-btn fn">1/x</button>
-          <button class="c-btn num">4</button>
-          <button class="c-btn num">5</button>
-          <button class="c-btn num">6</button>
-          <button class="c-btn op">-</button>
-          <button class="c-btn fn">|x|</button>
-          <button class="c-btn num">1</button>
-          <button class="c-btn num">2</button>
-          <button class="c-btn num">3</button>
-          <button class="c-btn op">+</button>
-          <button class="c-btn fn">%</button>
-          <button class="c-btn num">0</button>
-          <button class="c-btn num">.</button>
-          <button class="c-btn fn">±</button>
-          <button class="c-btn eq">=</button>
+          <!-- Row 0 -->
+          <button class="c-btn op" data-key="MOD">mod</button>
+          <div class="calc-angle-group" style="grid-column: span 4;">
+            <label><input type="radio" name="calcAngleMode" value="DEG" checked> Deg</label>
+            <label><input type="radio" name="calcAngleMode" value="RAD"> Rad</label>
+          </div>
+          <button class="c-btn op" data-key="MC">MC</button>
+          <button class="c-btn op" data-key="MR">MR</button>
+          <button class="c-btn op" data-key="MS">MS</button>
+          <button class="c-btn op" data-key="M_PLUS">M+</button>
+          <button class="c-btn op" data-key="M_MINUS">M-</button>
+
+          <!-- Row 1 -->
+          <button class="c-btn fn" data-key="SINH">sinh</button>
+          <button class="c-btn fn" data-key="COSH">cosh</button>
+          <button class="c-btn fn" data-key="TANH">tanh</button>
+          <button class="c-btn fn" data-key="EXP_SCI">Exp</button>
+          <button class="c-btn op" data-key="OPEN_PAREN">(</button>
+          <button class="c-btn op" data-key="CLOSE_PAREN">)</button>
+          <button class="c-btn danger" style="grid-column: span 2;" data-key="BACKSPACE">←</button>
+          <button class="c-btn danger" data-key="CLEAR">C</button>
+          <button class="c-btn danger" data-key="NEGATE">+/-</button>
+          <button class="c-btn fn" data-key="SQRT">√</button>
+
+          <!-- Row 2 -->
+          <button class="c-btn fn" data-key="ASINH">sinh⁻¹</button>
+          <button class="c-btn fn" data-key="ACOSH">cosh⁻¹</button>
+          <button class="c-btn fn" data-key="ATANH">tanh⁻¹</button>
+          <button class="c-btn fn" data-key="LOG2">log₂x</button>
+          <button class="c-btn fn" data-key="LN">ln</button>
+          <button class="c-btn fn" data-key="LOG10">log</button>
+          <button class="c-btn num" data-key="DIGIT_7">7</button>
+          <button class="c-btn num" data-key="DIGIT_8">8</button>
+          <button class="c-btn num" data-key="DIGIT_9">9</button>
+          <button class="c-btn op" data-key="DIVIDE">/</button>
+          <button class="c-btn op" data-key="PERCENT">%</button>
+
+          <!-- Row 3 -->
+          <button class="c-btn fn" data-key="PI">π</button>
+          <button class="c-btn fn" data-key="E">e</button>
+          <button class="c-btn fn" data-key="FACTORIAL">n!</button>
+          <button class="c-btn fn" data-key="LOG_BASE">logʸx</button>
+          <button class="c-btn fn" data-key="EXP_E">eˣ</button>
+          <button class="c-btn fn" data-key="POW10">10ˣ</button>
+          <button class="c-btn num" data-key="DIGIT_4">4</button>
+          <button class="c-btn num" data-key="DIGIT_5">5</button>
+          <button class="c-btn num" data-key="DIGIT_6">6</button>
+          <button class="c-btn op" data-key="MULTIPLY">*</button>
+          <button class="c-btn fn" data-key="RECIPROCAL">1/x</button>
+
+          <!-- Row 4 -->
+          <button class="c-btn fn" data-key="SIN">sin</button>
+          <button class="c-btn fn" data-key="COS">cos</button>
+          <button class="c-btn fn" data-key="TAN">tan</button>
+          <button class="c-btn fn" data-key="POWER">xʸ</button>
+          <button class="c-btn fn" data-key="CUBE">x³</button>
+          <button class="c-btn fn" data-key="SQUARE">x²</button>
+          <button class="c-btn num" data-key="DIGIT_1">1</button>
+          <button class="c-btn num" data-key="DIGIT_2">2</button>
+          <button class="c-btn num" data-key="DIGIT_3">3</button>
+          <button class="c-btn op" data-key="SUBTRACT">-</button>
+          <button class="c-btn eq" style="grid-row: span 2;" data-key="EQUALS">=</button>
+
+          <!-- Row 5 -->
+          <button class="c-btn fn" data-key="ASIN">sin⁻¹</button>
+          <button class="c-btn fn" data-key="ACOS">cos⁻¹</button>
+          <button class="c-btn fn" data-key="ATAN">tan⁻¹</button>
+          <button class="c-btn fn" data-key="YROOT">ʸ√x</button>
+          <button class="c-btn fn" data-key="CBRT">³√</button>
+          <button class="c-btn fn" data-key="ABS">|x|</button>
+          <button class="c-btn num" style="grid-column: span 2;" data-key="DIGIT_0">0</button>
+          <button class="c-btn num" data-key="DECIMAL">.</button>
+          <button class="c-btn op" data-key="ADD">+</button>
         </div>
       </div>
     </div>
