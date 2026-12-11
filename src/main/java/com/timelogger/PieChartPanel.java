@@ -24,8 +24,27 @@ public class PieChartPanel extends JPanel {
         new Color(155, 89, 182),   // Purple
         new Color(230, 126, 34),   // Orange
         new Color(26, 188, 156),   // Teal
-        new Color(52, 73, 94)      // Dark Slate
+        new Color(232, 67, 147),   // Magenta / Pink
+        new Color(0, 168, 255),    // Sky Cyan
+        new Color(140, 122, 230),  // Indigo
+        new Color(120, 224, 143),  // Mint
+        new Color(225, 112, 85),   // Coral
+        new Color(163, 203, 56),   // Lime
+        new Color(181, 52, 113),   // Plum
+        new Color(18, 137, 167),   // Deep Ocean
+        new Color(131, 149, 167)   // Cool Gray-Blue
     };
+
+    private static Color getColorForIndex(int index) {
+        if (index < PALETTE.length) {
+            return PALETTE[index];
+        }
+        // Golden-angle hue distribution guarantees distinct colors for any number of slices beyond PALETTE
+        float hue = ((index - PALETTE.length + 1) * 0.618033988749895f) % 1.0f;
+        float sat = (index % 2 == 0) ? 0.72f : 0.85f;
+        float bri = (index % 3 == 0) ? 0.78f : 0.90f;
+        return Color.getHSBColor(hue, sat, bri);
+    }
 
     public PieChartPanel() {
         setPreferredSize(new Dimension(280, 140));
@@ -43,7 +62,7 @@ public class PieChartPanel extends JPanel {
             if (entry.getValue() > 0) {
                 labels.add(entry.getKey());
                 values.add(entry.getValue());
-                colors.add(PALETTE[colorIndex % PALETTE.length]);
+                colors.add(getColorForIndex(colorIndex));
                 colorIndex++;
             }
         }
@@ -96,11 +115,13 @@ public class PieChartPanel extends JPanel {
 
         // Draw Legend (Right side)
         int legendX = width / 2 + 10;
-        int legendY = padding + 10;
-        g2.setFont(new Font("SansSerif", Font.PLAIN, 11));
+        int legendY = padding + 6;
+        int availableH = Math.max(1, height - legendY - 6);
+        int stepY = labels.isEmpty() ? 18 : Math.max(13, Math.min(18, availableH / labels.size()));
+        g2.setFont(new Font("SansSerif", Font.PLAIN, stepY <= 14 ? 10 : 11));
 
         for (int i = 0; i < labels.size(); i++) {
-            if (legendY + 16 > height) {
+            if (legendY + stepY - 2 > height) {
                 break; // Out of bounds
             }
             g2.setColor(colors.get(i));
@@ -109,7 +130,7 @@ public class PieChartPanel extends JPanel {
             g2.setColor(textColor);
             String percentLabel = String.format("%s (%.0f%%)", labels.get(i), (double) values.get(i) * 100.0 / total);
             g2.drawString(percentLabel, legendX + 16, legendY + 9);
-            legendY += 18;
+            legendY += stepY;
         }
     }
 
