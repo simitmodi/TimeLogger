@@ -332,12 +332,53 @@
     }
   }
 
+  function autoPopulateNextLecture() {
+    if (swStarted) return;
+    const subject = swSubject ? swSubject.value : '';
+    if (!subject) {
+      if (swLectureChapter) swLectureChapter.value = '';
+      if (swLectureNum) swLectureNum.value = '';
+      return;
+    }
+    for (let i = sessions.length - 1; i >= 0; i--) {
+      const s = sessions[i];
+      if (s.subject && s.subject.toLowerCase() === subject.toLowerCase()) {
+        const desc = s.description || '';
+        if (desc.startsWith('Lecture: ')) {
+          const content = desc.substring('Lecture: '.length);
+          const commaIdx = content.indexOf(',');
+          let ch = '', lec = '';
+          if (commaIdx !== -1) {
+            const chPart = content.substring(0, commaIdx).trim();
+            const lecPart = content.substring(commaIdx + 1).trim();
+            if (chPart.startsWith('Ch ')) ch = chPart.substring(3).trim();
+            if (lecPart.startsWith('Lec ')) lec = lecPart.substring(4).trim();
+          }
+          let nextLec = lec;
+          if (lec && /^\d+$/.test(lec)) {
+            nextLec = String(parseInt(lec, 10) + 1);
+          } else if (!lec) {
+            nextLec = '1';
+          }
+          if (swLectureChapter) swLectureChapter.value = ch || '1';
+          if (swLectureNum) swLectureNum.value = nextLec;
+          return;
+        }
+      }
+    }
+    if (swLectureChapter) swLectureChapter.value = '1';
+    if (swLectureNum) swLectureNum.value = '1';
+  }
+
   // --- Controls & Activity Type Switching ---
   function initControls() {
     swSubject.addEventListener('change', () => {
       swSubjectDisplay.textContent = 'Subject: ' + swSubject.value;
       loadQuestionTopics(swQuestionType.value, swSubject.value);
       loadRevisionTopics(swSubject.value);
+      if (swActivityType && swActivityType.value === 'Lecture') {
+        autoPopulateNextLecture();
+      }
       updateStopwatchDetailSuggestions();
     });
 
@@ -358,6 +399,7 @@
         loadQuestionTopics(swQuestionType.value, swSubject.value);
       } else if (val === 'Lecture') {
         swLectureGroup.classList.remove('hidden');
+        autoPopulateNextLecture();
       } else if (val === 'Revision') {
         swRevisionGroup.classList.remove('hidden');
         loadRevisionTopics(swSubject.value);

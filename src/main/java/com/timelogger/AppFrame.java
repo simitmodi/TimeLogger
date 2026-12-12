@@ -921,6 +921,9 @@ public class AppFrame extends JFrame {
         stopwatchActivityTypeCombo.addActionListener(e -> {
             String selected = (String) stopwatchActivityTypeCombo.getSelectedItem();
             cardLayout.show(stopwatchActivitySubPanel, selected);
+            if ("Lecture".equals(selected)) {
+                autoPopulateNextLectureFields();
+            }
             stopwatchActivitySubPanel.revalidate();
             stopwatchActivitySubPanel.repaint();
             config.revalidate();
@@ -992,6 +995,9 @@ public class AppFrame extends JFrame {
             if (subject != null) {
                 String lastRev = storageService.loadLastRevisionTopic(subject);
                 selectOrAddRevisionTopic(lastRev);
+            }
+            if ("Lecture".equals(stopwatchActivityTypeCombo.getSelectedItem())) {
+                autoPopulateNextLectureFields();
             }
             updateTimeLabelsFontSize();
             updateStopwatchSessionDetails();
@@ -3186,6 +3192,50 @@ public class AppFrame extends JFrame {
                 }
             }
         });
+    }
+
+    private void autoPopulateNextLectureFields() {
+        if (stopwatchStarted) {
+            return;
+        }
+        String subject = (String) stopwatchSubjectCombo.getSelectedItem();
+        if (subject == null || subject.isBlank()) {
+            stopwatchChapterField.setText("");
+            stopwatchLectureField.setText("");
+            return;
+        }
+        List<SessionRecord> all = storageService.loadSessions();
+        for (int i = all.size() - 1; i >= 0; i--) {
+            SessionRecord s = all.get(i);
+            if (subject.equalsIgnoreCase(s.getSubject())) {
+                String desc = s.getDescription();
+                if (desc != null && desc.startsWith("Lecture: ")) {
+                    String content = desc.substring("Lecture: ".length());
+                    int commaIdx = content.indexOf(',');
+                    String ch = "";
+                    String lec = "";
+                    if (commaIdx != -1) {
+                        String chPart = content.substring(0, commaIdx).trim();
+                        String lecPart = content.substring(commaIdx + 1).trim();
+                        if (chPart.startsWith("Ch ")) ch = chPart.substring(3).trim();
+                        if (lecPart.startsWith("Lec ")) lec = lecPart.substring(4).trim();
+                    }
+                    String nextLec = lec;
+                    if (!lec.isEmpty()) {
+                        try {
+                            nextLec = String.valueOf(Integer.parseInt(lec) + 1);
+                        } catch (NumberFormatException ignored) {}
+                    } else {
+                        nextLec = "1";
+                    }
+                    stopwatchChapterField.setText(ch.isEmpty() ? "1" : ch);
+                    stopwatchLectureField.setText(nextLec);
+                    return;
+                }
+            }
+        }
+        stopwatchChapterField.setText("1");
+        stopwatchLectureField.setText("1");
     }
 
     private String getTodaySubjectStats(String subject) {
