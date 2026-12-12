@@ -332,6 +332,43 @@
     }
   }
 
+  function autoPopulateLectureForChapter(chapterText) {
+    if (swStarted) return;
+    const chInput = (chapterText || '').trim();
+    if (!chInput) return;
+    const subject = swSubject ? swSubject.value : '';
+    if (!subject) return;
+
+    for (let i = sessions.length - 1; i >= 0; i--) {
+      const s = sessions[i];
+      if (s.subject && s.subject.toLowerCase() === subject.toLowerCase()) {
+        const desc = s.description || '';
+        if (desc.startsWith('Lecture: ')) {
+          const content = desc.substring('Lecture: '.length);
+          const commaIdx = content.indexOf(',');
+          let ch = '', lec = '';
+          if (commaIdx !== -1) {
+            const chPart = content.substring(0, commaIdx).trim();
+            const lecPart = content.substring(commaIdx + 1).trim();
+            if (chPart.startsWith('Ch ')) ch = chPart.substring(3).trim();
+            if (lecPart.startsWith('Lec ')) lec = lecPart.substring(4).trim();
+          }
+          if (ch.toLowerCase() === chInput.toLowerCase()) {
+            let nextLec = '1';
+            if (lec && /^\d+$/.test(lec)) {
+              nextLec = String(parseInt(lec, 10) + 1);
+            } else if (lec) {
+              nextLec = lec;
+            }
+            if (swLectureNum) swLectureNum.value = nextLec;
+            return;
+          }
+        }
+      }
+    }
+    if (swLectureNum) swLectureNum.value = '1';
+  }
+
   function autoPopulateNextLecture() {
     if (swStarted) return;
     const subject = swSubject ? swSubject.value : '';
@@ -381,6 +418,14 @@
       }
       updateStopwatchDetailSuggestions();
     });
+
+    if (swLectureChapter) {
+      swLectureChapter.addEventListener('input', () => {
+        if (swActivityType && swActivityType.value === 'Lecture') {
+          autoPopulateLectureForChapter(swLectureChapter.value);
+        }
+      });
+    }
 
     timerSubject.addEventListener('change', () => {
       timerSubjectDisplay.textContent = 'Subject: ' + timerSubject.value;
