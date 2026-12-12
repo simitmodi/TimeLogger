@@ -963,6 +963,7 @@
         document.querySelector('[data-tab="stopwatch"]').click();
         swSubject.value = state.subject;
         swSubjectDisplay.textContent = 'Subject: ' + state.subject;
+        applyStopwatchDescription(state.subject, state.activityDetail || '');
         swStartTime = adjustedStart;
         swElapsedSec = state.elapsedSeconds;
         swPauses = state.pauseCount;
@@ -2777,6 +2778,81 @@
     editModal.classList.remove('hidden');
   }
 
+  function applyStopwatchDescription(subject, desc) {
+    desc = desc || '';
+    if (desc.startsWith("Questions: ")) {
+      swActivityType.value = "Questions";
+      swGeneralGroup.classList.add('hidden');
+      swQuestionsGroup.classList.remove('hidden');
+      swLectureGroup.classList.add('hidden');
+      swRevisionGroup.classList.add('hidden');
+      if (swTestGroup) swTestGroup.classList.add('hidden');
+
+      const content = desc.substring("Questions: ".length());
+      const commaIdx = content.indexOf(',');
+      let qType = content;
+      let qDesc = '';
+      if (commaIdx !== -1) {
+        qType = content.substring(0, commaIdx).trim();
+        qDesc = content.substring(commaIdx + 1).trim();
+        const solvedIdx = qDesc.indexOf(' (Solved:');
+        if (solvedIdx !== -1) qDesc = qDesc.substring(0, solvedIdx).trim();
+      }
+      swQuestionType.value = qType;
+      loadQuestionTopics(qType, subject).then(() => {
+        if (qDesc) swQuestionTopic.value = qDesc;
+      });
+    } else if (desc.startsWith("Lecture: ")) {
+      swActivityType.value = "Lecture";
+      swGeneralGroup.classList.add('hidden');
+      swQuestionsGroup.classList.add('hidden');
+      swLectureGroup.classList.remove('hidden');
+      swRevisionGroup.classList.add('hidden');
+      if (swTestGroup) swTestGroup.classList.add('hidden');
+
+      const content = desc.substring("Lecture: ".length());
+      const commaIdx = content.indexOf(',');
+      let ch = '', lec = '';
+      if (commaIdx !== -1) {
+        const chPart = content.substring(0, commaIdx).trim();
+        const lecPart = content.substring(commaIdx + 1).trim();
+        if (chPart.startsWith("Ch ")) ch = chPart.substring(3).trim();
+        if (lecPart.startsWith("Lec ")) lec = lecPart.substring(4).trim();
+      }
+      swLectureChapter.value = ch;
+      swLectureNum.value = lec;
+    } else if (desc.startsWith("Revision: ")) {
+      swActivityType.value = "Revision";
+      swGeneralGroup.classList.add('hidden');
+      swQuestionsGroup.classList.add('hidden');
+      swLectureGroup.classList.add('hidden');
+      swRevisionGroup.classList.remove('hidden');
+      if (swTestGroup) swTestGroup.classList.add('hidden');
+      const rTopic = desc.substring("Revision: ".length()).trim();
+      loadRevisionTopics(subject).then(() => {
+        if (rTopic) swRevisionTopic.value = rTopic;
+      });
+    } else if (desc.startsWith("Test: ")) {
+      swActivityType.value = "Test";
+      swGeneralGroup.classList.add('hidden');
+      swQuestionsGroup.classList.add('hidden');
+      swLectureGroup.classList.add('hidden');
+      swRevisionGroup.classList.add('hidden');
+      if (swTestGroup) swTestGroup.classList.remove('hidden');
+      const parsed = parseTestTypeAndName(desc);
+      if (swTestType) swTestType.value = parsed.testType;
+      if (swTestName) swTestName.value = parsed.testName === '-' ? '' : parsed.testName;
+    } else {
+      swActivityType.value = "General";
+      swGeneralGroup.classList.remove('hidden');
+      swQuestionsGroup.classList.add('hidden');
+      swLectureGroup.classList.add('hidden');
+      swRevisionGroup.classList.add('hidden');
+      if (swTestGroup) swTestGroup.classList.add('hidden');
+      swActivityDetail.value = desc;
+    }
+  }
+
   function resumeSession(s) {
     resumedSession = s;
     const subject = s.subject;
@@ -2791,76 +2867,7 @@
       swSubject.value = subject;
       swSubjectDisplay.textContent = 'Subject: ' + subject;
 
-      const desc = s.description || '';
-      if (desc.startsWith("Questions: ")) {
-        swActivityType.value = "Questions";
-        swGeneralGroup.classList.add('hidden');
-        swQuestionsGroup.classList.remove('hidden');
-        swLectureGroup.classList.add('hidden');
-        swRevisionGroup.classList.add('hidden');
-
-        const content = desc.substring("Questions: ".length());
-        const commaIdx = content.indexOf(',');
-        let qType = content;
-        let qDesc = '';
-        if (commaIdx !== -1) {
-          qType = content.substring(0, commaIdx).trim();
-          qDesc = content.substring(commaIdx + 1).trim();
-          const solvedIdx = qDesc.indexOf(' (Solved:');
-          if (solvedIdx !== -1) qDesc = qDesc.substring(0, solvedIdx).trim();
-        }
-        swQuestionType.value = qType;
-        loadQuestionTopics(qType, subject).then(() => {
-          if (qDesc) swQuestionTopic.value = qDesc;
-        });
-      } else if (desc.startsWith("Lecture: ")) {
-        swActivityType.value = "Lecture";
-        swGeneralGroup.classList.add('hidden');
-        swQuestionsGroup.classList.add('hidden');
-        swLectureGroup.classList.remove('hidden');
-        swRevisionGroup.classList.add('hidden');
-
-        const content = desc.substring("Lecture: ".length());
-        const commaIdx = content.indexOf(',');
-        let ch = '', lec = '';
-        if (commaIdx !== -1) {
-          const chPart = content.substring(0, commaIdx).trim();
-          const lecPart = content.substring(commaIdx + 1).trim();
-          if (chPart.startsWith("Ch ")) ch = chPart.substring(3).trim();
-          if (lecPart.startsWith("Lec ")) lec = lecPart.substring(4).trim();
-        }
-        swLectureChapter.value = ch;
-        swLectureNum.value = lec;
-      } else if (desc.startsWith("Revision: ")) {
-        swActivityType.value = "Revision";
-        swGeneralGroup.classList.add('hidden');
-        swQuestionsGroup.classList.add('hidden');
-        swLectureGroup.classList.add('hidden');
-        swRevisionGroup.classList.remove('hidden');
-        if (swTestGroup) swTestGroup.classList.add('hidden');
-        const rTopic = desc.substring("Revision: ".length()).trim();
-        loadRevisionTopics(subject).then(() => {
-          if (rTopic) swRevisionTopic.value = rTopic;
-        });
-      } else if (desc.startsWith("Test: ")) {
-        swActivityType.value = "Test";
-        swGeneralGroup.classList.add('hidden');
-        swQuestionsGroup.classList.add('hidden');
-        swLectureGroup.classList.add('hidden');
-        swRevisionGroup.classList.add('hidden');
-        if (swTestGroup) swTestGroup.classList.remove('hidden');
-        const parsed = parseTestTypeAndName(desc);
-        if (swTestType) swTestType.value = parsed.testType;
-        if (swTestName) swTestName.value = parsed.testName === '-' ? '' : parsed.testName;
-      } else {
-        swActivityType.value = "General";
-        swGeneralGroup.classList.remove('hidden');
-        swQuestionsGroup.classList.add('hidden');
-        swLectureGroup.classList.add('hidden');
-        swRevisionGroup.classList.add('hidden');
-        if (swTestGroup) swTestGroup.classList.add('hidden');
-        swActivityDetail.value = desc;
-      }
+      applyStopwatchDescription(subject, s.description || '');
 
       const startDt = s.startTime ? new Date(s.startTime) : new Date();
       const endDt = s.endTime ? new Date(s.endTime) : null;

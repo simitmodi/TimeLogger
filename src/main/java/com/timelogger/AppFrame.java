@@ -1346,72 +1346,6 @@ public class AppFrame extends JFrame {
 
                 if (selectedSession.getType() == SessionRecord.SessionType.STOPWATCH) {
                     // Populate stopwatch fields
-                    stopwatchSubjectCombo.setSelectedItem(subject);
-                    
-                    String desc = selectedSession.getDescription() != null ? selectedSession.getDescription() : "";
-                    if (desc.startsWith("Questions: ")) {
-                        stopwatchActivityTypeCombo.setSelectedItem("Questions");
-                        String content = desc.substring("Questions: ".length());
-                        int commaIndex = content.indexOf(",");
-                        String qType = "";
-                        String qDesc = "";
-                        if (commaIndex != -1) {
-                            qType = content.substring(0, commaIndex).trim();
-                            qDesc = content.substring(commaIndex + 1).trim();
-                            int solvedIdx = qDesc.indexOf(" (Solved:");
-                            if (solvedIdx != -1) {
-                                qDesc = qDesc.substring(0, solvedIdx).trim();
-                            }
-                        } else {
-                            qType = content.trim();
-                        }
-                        stopwatchQuestionTypeCombo.setSelectedItem(qType);
-                        selectOrAddQuestionDesc(qDesc);
-                    } else if (desc.startsWith("Lecture: ")) {
-                        stopwatchActivityTypeCombo.setSelectedItem("Lecture");
-                        String content = desc.substring("Lecture: ".length());
-                        int commaIndex = content.indexOf(",");
-                        String ch = "";
-                        String lec = "";
-                        if (commaIndex != -1) {
-                            String chPart = content.substring(0, commaIndex).trim();
-                            String lecPart = content.substring(commaIndex + 1).trim();
-                            if (chPart.startsWith("Ch ")) {
-                                ch = chPart.substring(3).trim();
-                            }
-                            if (lecPart.startsWith("Lec ")) {
-                                lec = lecPart.substring(4).trim();
-                            }
-                        }
-                        stopwatchChapterField.setText(ch);
-                        stopwatchLectureField.setText(lec);
-                    } else if (desc.startsWith("Revision: ")) {
-                        stopwatchActivityTypeCombo.setSelectedItem("Revision");
-                        String topic = desc.substring("Revision: ".length()).trim();
-                        selectOrAddRevisionTopic(topic);
-                    } else if (desc.startsWith("Test: ")) {
-                        stopwatchActivityTypeCombo.setSelectedItem("Test");
-                        String content = desc.substring("Test: ".length());
-                        int metaIdx = content.indexOf(" (Asked:");
-                        if (metaIdx != -1) {
-                            content = content.substring(0, metaIdx);
-                        }
-                        int commaIdx = content.indexOf(",");
-                        if (commaIdx != -1) {
-                            String tType = content.substring(0, commaIdx).trim();
-                            String tName = content.substring(commaIdx + 1).trim();
-                            stopwatchTestTypeCombo.setSelectedItem(tType);
-                            stopwatchTestNameField.setText(tName);
-                        } else {
-                            stopwatchTestTypeCombo.setSelectedItem(content.trim());
-                            stopwatchTestNameField.setText("");
-                        }
-                    } else {
-                        stopwatchActivityTypeCombo.setSelectedItem("General");
-                        stopwatchActivityField.setText(desc);
-                    }
-                    
-                    // Setup stopwatch state for resumption but don't start running yet
                     stopwatchSubject = subject;
                     LocalDateTime now = LocalDateTime.now();
                     java.time.Duration offlineGap = (selectedSession.getEndTime() != null && now.isAfter(selectedSession.getEndTime()))
@@ -1422,6 +1356,11 @@ public class AppFrame extends JFrame {
                     stopwatchStarted = true;
                     stopwatchRunning = false;
                     currentSessionPauseCount = 0;
+
+                    stopwatchSubjectCombo.setSelectedItem(subject);
+                    String desc = selectedSession.getDescription() != null ? selectedSession.getDescription() : "";
+                    applyStopwatchActivityDetail(desc);
+
                     updateStopwatchDisplay();
                     updateStopwatchButtons();
                     updateStopwatchSessionDetails();
@@ -3192,6 +3131,59 @@ public class AppFrame extends JFrame {
                 }
             }
         });
+    }
+
+    private void applyStopwatchActivityDetail(String desc) {
+        if (desc == null) desc = "";
+        if (desc.startsWith("Questions: ")) {
+            stopwatchActivityTypeCombo.setSelectedItem("Questions");
+            String content = desc.substring("Questions: ".length());
+            int commaIndex = content.indexOf(",");
+            String qType;
+            String qDesc = "";
+            if (commaIndex != -1) {
+                qType = content.substring(0, commaIndex).trim();
+                qDesc = content.substring(commaIndex + 1).trim();
+                int solvedIdx = qDesc.indexOf(" (Solved:");
+                if (solvedIdx != -1) {
+                    qDesc = qDesc.substring(0, solvedIdx).trim();
+                }
+            } else {
+                qType = content.trim();
+            }
+            stopwatchQuestionTypeCombo.setSelectedItem(qType);
+            selectOrAddQuestionDesc(qDesc);
+        } else if (desc.startsWith("Lecture: ")) {
+            stopwatchActivityTypeCombo.setSelectedItem("Lecture");
+            String content = desc.substring("Lecture: ".length());
+            int commaIndex = content.indexOf(",");
+            String ch = "";
+            String lec = "";
+            if (commaIndex != -1) {
+                String chPart = content.substring(0, commaIndex).trim();
+                String lecPart = content.substring(commaIndex + 1).trim();
+                if (chPart.startsWith("Ch ")) {
+                    ch = chPart.substring(3).trim();
+                }
+                if (lecPart.startsWith("Lec ")) {
+                    lec = lecPart.substring(4).trim();
+                }
+            }
+            stopwatchChapterField.setText(ch);
+            stopwatchLectureField.setText(lec);
+        } else if (desc.startsWith("Revision: ")) {
+            stopwatchActivityTypeCombo.setSelectedItem("Revision");
+            String topic = desc.substring("Revision: ".length()).trim();
+            selectOrAddRevisionTopic(topic);
+        } else if (desc.startsWith("Test: ")) {
+            stopwatchActivityTypeCombo.setSelectedItem("Test");
+            String[] parsed = parseTestTypeAndName(desc);
+            stopwatchTestTypeCombo.setSelectedItem(parsed[0]);
+            stopwatchTestNameField.setText("-".equals(parsed[1]) ? "" : parsed[1]);
+        } else {
+            stopwatchActivityTypeCombo.setSelectedItem("General");
+            stopwatchActivityField.setText(desc);
+        }
     }
 
     private void autoPopulateNextLectureFields() {
@@ -5293,28 +5285,14 @@ public class AppFrame extends JFrame {
                 stopwatchTimeLabel.setText(durationStr);
 
                 // Restore activity fields
-                if ("Questions".equals(state.getActivityType())) {
-                    stopwatchActivityTypeCombo.setSelectedItem("Questions");
-                } else if ("Lecture".equals(state.getActivityType())) {
-                    stopwatchActivityTypeCombo.setSelectedItem("Lecture");
-                } else if ("Revision".equals(state.getActivityType())) {
-                    stopwatchActivityTypeCombo.setSelectedItem("Revision");
-                    String detail = state.getActivityDetail();
-                    if (detail != null && detail.startsWith("Revision: ")) {
-                        String rTopic = detail.substring("Revision: ".length()).trim();
-                        selectOrAddRevisionTopic(rTopic);
-                    }
-                } else if ("Test".equals(state.getActivityType())) {
-                    stopwatchActivityTypeCombo.setSelectedItem("Test");
-                    String detail = state.getActivityDetail();
-                    if (detail != null && detail.startsWith("Test: ")) {
-                        String[] parsed = parseTestTypeAndName(detail);
-                        stopwatchTestTypeCombo.setSelectedItem(parsed[0]);
-                        stopwatchTestNameField.setText("-".equals(parsed[1]) ? "" : parsed[1]);
-                    }
+                String detail = state.getActivityDetail();
+                if (detail != null && !detail.isBlank()) {
+                    applyStopwatchActivityDetail(detail);
+                } else if (state.getActivityType() != null && !state.getActivityType().isBlank()) {
+                    stopwatchActivityTypeCombo.setSelectedItem(state.getActivityType());
                 } else {
                     stopwatchActivityTypeCombo.setSelectedItem("General");
-                    stopwatchActivityField.setText(state.getActivityDetail());
+                    stopwatchActivityField.setText("");
                 }
 
                 updateStopwatchButtons();
