@@ -9,29 +9,58 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URI;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
 
 public class Main {
     private static ServerSocket lockSocket;
-    private static final int PORT = 54321;
+    private static FileChannel lockChannel;
+    private static FileLock instanceLock;
+    private static volatile int activeWebPort = 18080;
     private static WebServer webServerInstance;
     private static TrayIcon browserTrayIcon;
     private static volatile String activeMode = "DESKTOP"; // "DESKTOP" or "BROWSER"
 
+    private static Path getLockFilePath() {
+        return Paths.get(System.getProperty("user.home"), ".timelogger_instance.lock");
+    }
+
+    private static Path getPortFilePath() {
+        return Paths.get(System.getProperty("user.home"), ".timelogger_instance.port");
+    }
+
     public static void main(String[] args) {
-        // Try to acquire single-instance lock on local port 54321
+        // Acquire OS-level single-instance file lock (immune to Windows Hyper-V/WinNAT port exclusions)
         try {
-            lockSocket = new ServerSocket(PORT, 10, InetAddress.getByName("127.0.0.1"));
+            lockChannel = FileChannel.open(getLockFilePath(),
+                StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+            instanceLock = lockChannel.tryLock();
+            if (instanceLock == null) {
+                // Another instance is genuinely running; signal it to restore and exit
+                try {
+                    if (Files.exists(getPortFilePath())) {
+                        int existingPort = Integer.parseInt(Files.readString(getPortFilePath(), StandardCharsets.UTF_8).trim());
+                        try (Socket socket = new Socket("127.0.0.1", existingPort)) {
+                            OutputStream os = socket.getOutputStream();
+                            os.write("RESTORE\n".getBytes(StandardCharsets.UTF_8));
+                            os.flush();
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+                System.exit(0);
+            }
+            lockSocket = new ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"));
+            Files.writeString(getPortFilePath(), String.valueOf(lockSocket.getLocalPort()), StandardCharsets.UTF_8);
             startLockListener();
         } catch (Exception e) {
-            // Port already in use, meaning an instance is already running.
-            // Connect to it, send a restore signal, and exit.
-            try (Socket socket = new Socket("127.0.0.1", PORT)) {
-                OutputStream os = socket.getOutputStream();
-                os.write("RESTORE\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                os.flush();
-            } catch (Exception ignored) {
-            }
-            System.exit(0);
+            // If file lock check itself fails unexpectedly, proceed with launch rather than silently exiting
+            e.printStackTrace();
         }
 
         SwingUtilities.invokeLater(() -> {
@@ -132,7 +161,8 @@ public class Main {
 
         try {
             if (lockSocket == null || lockSocket.isClosed()) {
-                lockSocket = new ServerSocket(PORT, 10, InetAddress.getByName("127.0.0.1"));
+                lockSocket = new ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"));
+                Files.writeString(getPortFilePath(), String.valueOf(lockSocket.getLocalPort()), StandardCharsets.UTF_8);
                 startLockListener();
             }
         } catch (Exception ignored) {}
@@ -148,6 +178,19 @@ public class Main {
         gcTimer.start();
     }
 
+    private static int findAvailableWebPort() {
+        for (int p = 18080; p <= 18095; p++) {
+            try (ServerSocket s = new ServerSocket(p, 1, InetAddress.getByName("127.0.0.1"))) {
+                return p;
+            } catch (Exception ignored) {}
+        }
+        try (ServerSocket s = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            return s.getLocalPort();
+        } catch (Exception e) {
+            return 18080;
+        }
+    }
+
     public static void launchBrowserMode() {
         activeMode = "BROWSER";
         AppFrame currentFrame = AppFrameHolder.getInstance();
@@ -156,32 +199,26 @@ public class Main {
             AppFrameHolder.setInstance(null);
         }
 
-        // Close existing single instance socket to release port 54321 for the WebServer
-        try {
-            if (lockSocket != null && !lockSocket.isClosed()) {
-                lockSocket.close();
-            }
-        } catch (Exception ignored) {}
-
         StorageService storageService = new StorageService();
         ExportService exportService = new ExportService();
 
         try {
-            webServerInstance = new WebServer(PORT, storageService, exportService,
+            activeWebPort = findAvailableWebPort();
+            webServerInstance = new WebServer(activeWebPort, storageService, exportService,
                 () -> SwingUtilities.invokeLater(Main::launchDesktopMode),
                 () -> handleBrowserModeExit(storageService)
             );
             webServerInstance.start();
 
             // Open browser
-            openBrowser("http://localhost:" + PORT);
+            openBrowser("http://localhost:" + activeWebPort);
 
             // Setup tray icon for browser mode
             initBrowserTray(storageService);
 
         } catch (Exception e) {
             JOptionPane.showMessageDialog(null,
-                "Failed to start Browser mode on port " + PORT + ":\n" + e.getMessage() + "\nFalling back to Desktop App.",
+                "Failed to start Browser mode on port " + activeWebPort + ":\n" + e.getMessage() + "\nFalling back to Desktop App.",
                 "Error", JOptionPane.ERROR_MESSAGE);
             launchDesktopMode();
         }
@@ -222,11 +259,11 @@ public class Main {
 
             browserTrayIcon = new TrayIcon(image, "Time Logger (Web Mode)");
             browserTrayIcon.setImageAutoSize(true);
-            browserTrayIcon.addActionListener(e -> openBrowser("http://localhost:" + PORT));
+            browserTrayIcon.addActionListener(e -> openBrowser("http://localhost:" + activeWebPort));
 
             PopupMenu popup = new PopupMenu();
             MenuItem openBrowserItem = new MenuItem("Open in Browser");
-            openBrowserItem.addActionListener(e -> openBrowser("http://localhost:" + PORT));
+            openBrowserItem.addActionListener(e -> openBrowser("http://localhost:" + activeWebPort));
             popup.add(openBrowserItem);
 
             MenuItem switchDesktopItem = new MenuItem("Switch to Desktop App");
@@ -297,7 +334,7 @@ public class Main {
                     if ("RESTORE".equals(line)) {
                         SwingUtilities.invokeLater(() -> {
                             if ("BROWSER".equals(activeMode)) {
-                                openBrowser("http://localhost:" + PORT);
+                                openBrowser("http://localhost:" + activeWebPort);
                             } else {
                                 AppFrame frame = AppFrameHolder.getInstance();
                                 if (frame != null) {
