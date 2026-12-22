@@ -171,6 +171,7 @@ public class Main {
         frame.setVisible(true);
         AppFrameHolder.setInstance(frame);
         frame.checkAndRecoverInterruptedSession();
+        SwingUtilities.invokeLater(frame::maybeShowStudyDayOnboarding);
 
         // Trigger GC shortly after UI rendering
         javax.swing.Timer gcTimer = new javax.swing.Timer(1000, e -> System.gc());

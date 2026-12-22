@@ -1,5 +1,10 @@
 package com.timelogger;
 
+import com.timelogger.studyday.SessionAllocation;
+import com.timelogger.studyday.StudyDayPreferences;
+import com.timelogger.studyday.StudyDayRange;
+import com.timelogger.studyday.StudyDayService;
+
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
@@ -8,8 +13,10 @@ import java.nio.file.Path;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Collectors;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -22,34 +29,64 @@ public class ExportService {
     }
 
     public void exportReport(Path outputFile, List<SessionRecord> sessions, String reportPeriod) {
+        StudyDayPreferences prefs = StudyDayPreferences.defaults();
+        StudyDayService service = new StudyDayService(prefs);
+        StudyDayRange range = service.resolvePeriod("All Time");
+        exportReport(outputFile, sessions, prefs, range, reportPeriod);
+    }
+
+    public void exportReport(Path outputFile, List<SessionRecord> allSessions, StudyDayPreferences prefs, StudyDayRange range) {
+        String periodLabel = range != null ? range.getLabel() : "All Time";
+        if (range != null && !range.isAllTime() && range.getStartStudyDate() != null && range.getEndStudyDate() != null) {
+            periodLabel = range.getLabel() + " (" + range.getStartStudyDate() + " to " + range.getEndStudyDate() + ")";
+        }
+        exportReport(outputFile, allSessions, prefs, range, periodLabel);
+    }
+
+    public void exportReport(Path outputFile, List<SessionRecord> allSessions, StudyDayPreferences prefs, StudyDayRange range, String reportPeriod) {
+        StudyDayPreferences effectivePrefs = prefs != null ? prefs : StudyDayPreferences.defaults();
+        StudyDayService service = new StudyDayService(effectivePrefs);
+        StudyDayRange effectiveRange = range != null ? range : service.resolvePeriod("All Time");
+        List<SessionAllocation> allocations = service.allocateSessions(allSessions, effectiveRange);
+
         try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(outputFile))) {
             writeEntry(zip, "[Content_Types].xml", contentTypesXml());
             writeEntry(zip, "_rels/.rels", rootRelsXml());
             writeEntry(zip, "xl/workbook.xml", workbookXml());
             writeEntry(zip, "xl/_rels/workbook.xml.rels", workbookRelsXml());
             writeEntry(zip, "xl/styles.xml", stylesXml());
-            writeEntry(zip, "xl/worksheets/sheet1.xml", sessionsSheetXml(sessions));
-            writeEntry(zip, "xl/worksheets/sheet2.xml", analysisSheetXml(sessions, reportPeriod));
+            writeEntry(zip, "xl/worksheets/sheet1.xml", sessionsSheetXml(allocations));
+            writeEntry(zip, "xl/worksheets/sheet2.xml", analysisSheetXml(allocations, effectivePrefs, effectiveRange, reportPeriod));
         } catch (IOException e) {
             throw new RuntimeException("Unable to export XLSX report", e);
         }
     }
 
-    private String sessionsSheetXml(List<SessionRecord> sessions) {
+    private String sessionsSheetXml(List<SessionAllocation> allocations) {
         StringBuilder rows = new StringBuilder();
         int rowIndex = 1;
 
         appendHeaderRow(rows, rowIndex++, List.of(
-            "Type", "Subject", "Activity", "Start Time", "End Time", "Duration (sec)", "Duration (hh:mm:ss)", "Questions Solved", "Avg Time/Q"
+            "Type", "Subject", "Activity", "Start Time", "End Time",
+            "Duration (sec)", "Duration (hh:mm:ss)", "Questions Solved", "Avg Time/Q",
+            "Logical Study Date", "Included Duration (sec)", "Included Duration (hh:mm:ss)",
+            "Allocation Method", "Attributed Questions"
         ));
 
-        List<SessionRecord> sorted = sessions.stream()
-            .sorted(Comparator.comparing(SessionRecord::getStartTime))
+        List<SessionAllocation> sorted = allocations.stream()
+            .sorted(Comparator.comparing((SessionAllocation a) -> a.getStudyDate())
+                .thenComparing(a -> a.getOriginalSession().getStartTime()))
             .collect(Collectors.toList());
 
-        for (SessionRecord session : sorted) {
-            double avgTimeSec = session.getQuestionsSolved() > 0 ? (double) session.getDurationSeconds() / session.getQuestionsSolved() : 0;
-            String avgTimeStr = session.getQuestionsSolved() > 0 ? formatAvgQTime(avgTimeSec) : "-";
+        for (SessionAllocation alloc : sorted) {
+            SessionRecord session = alloc.getOriginalSession();
+            double avgTimeSec = session.getQuestionsSolved() > 0
+                ? (double) session.getDurationSeconds() / session.getQuestionsSolved()
+                : 0;
+            String avgTimeStr = (alloc.isAttributesDiscreteMetrics() && session.getQuestionsSolved() > 0)
+                ? formatAvgQTime(avgTimeSec)
+                : "-";
+            String method = alloc.isEstimated() ? "Estimated (Proportional)" : "Exact";
             rows.append("<row r=\"").append(rowIndex).append("\">")
                 .append(textCell(1, rowIndex, session.getType().name(), false))
                 .append(textCell(2, rowIndex, session.getSubject(), false))
@@ -60,6 +97,11 @@ public class ExportService {
                 .append(textCell(7, rowIndex, formatDuration(session.getDurationSeconds()), false))
                 .append(numberCell(8, rowIndex, session.getQuestionsSolved(), false))
                 .append(textCell(9, rowIndex, avgTimeStr, false))
+                .append(textCell(10, rowIndex, alloc.getStudyDate().toString(), false))
+                .append(numberCell(11, rowIndex, alloc.getAllocatedActiveSeconds(), false))
+                .append(textCell(12, rowIndex, formatDuration(alloc.getAllocatedActiveSeconds()), false))
+                .append(textCell(13, rowIndex, method, false))
+                .append(numberCell(14, rowIndex, alloc.getAttributedQuestionsSolved(), false))
                 .append("</row>");
             rowIndex++;
         }
@@ -67,18 +109,28 @@ public class ExportService {
         return worksheetXml(rows.toString());
     }
 
-    private String analysisSheetXml(List<SessionRecord> sessions, String reportPeriod) {
+    private String analysisSheetXml(List<SessionAllocation> allocations, StudyDayPreferences prefs, StudyDayRange range, String reportPeriod) {
         StringBuilder rows = new StringBuilder();
         int rowIndex = 1;
         appendHeaderRow(rows, rowIndex++, List.of("Metric", "Value"));
 
-        long totalDuration = sessions.stream().mapToLong(SessionRecord::getDurationSeconds).sum();
+        long totalDuration = allocations.stream().mapToLong(SessionAllocation::getAllocatedActiveSeconds).sum();
+        long uniqueSessions = allocations.stream().map(SessionAllocation::getOriginalSession).distinct().count();
+        long totalQuestions = allocations.stream().mapToInt(SessionAllocation::getAttributedQuestionsSolved).sum();
 
         rowIndex = writeMetric(rows, rowIndex, "Export Date", LocalDate.now().toString(), false);
         rowIndex = writeMetric(rows, rowIndex, "Report Period", reportPeriod, false);
-        rowIndex = writeMetric(rows, rowIndex, "Total Sessions", String.valueOf(sessions.size()), false);
+        rowIndex = writeMetric(rows, rowIndex, "Study-Day Mode", prefs.getMode().getDisplayName(), false);
+        rowIndex = writeMetric(rows, rowIndex, "Effective Boundary", prefs.getEffectiveBoundary().toString(), false);
+        rowIndex = writeMetric(rows, rowIndex, "Reporting Window Start",
+            range.getStartTimestamp() != null ? range.getStartTimestamp().format(DATE_TIME_FORMAT) : "All Time", false);
+        rowIndex = writeMetric(rows, rowIndex, "Reporting Window End (Exclusive)",
+            range.getEndTimestamp() != null ? range.getEndTimestamp().format(DATE_TIME_FORMAT) : "All Time", false);
+        rowIndex = writeMetric(rows, rowIndex, "Total Allocations", String.valueOf(allocations.size()), false);
+        rowIndex = writeMetric(rows, rowIndex, "Original Sessions", String.valueOf(uniqueSessions), false);
         rowIndex = writeMetric(rows, rowIndex, "Total Duration (sec)", String.valueOf(totalDuration), false);
         rowIndex = writeMetric(rows, rowIndex, "Total Duration", formatDuration(totalDuration), false);
+        rowIndex = writeMetric(rows, rowIndex, "Total Questions Solved", String.valueOf(totalQuestions), false);
 
         rowIndex++;
         rows.append("<row r=\"").append(rowIndex).append("\">")
@@ -86,8 +138,10 @@ public class ExportService {
             .append("</row>");
         rowIndex++;
 
-        Map<String, Long> bySubject = sessions.stream()
-            .collect(Collectors.groupingBy(SessionRecord::getSubject, Collectors.summingLong(SessionRecord::getDurationSeconds)));
+        Map<String, Long> bySubject = new LinkedHashMap<>();
+        for (SessionAllocation alloc : allocations) {
+            bySubject.merge(alloc.getOriginalSession().getSubject(), alloc.getAllocatedActiveSeconds(), Long::sum);
+        }
         for (Map.Entry<String, Long> entry : bySubject.entrySet().stream().sorted(Map.Entry.comparingByKey()).toList()) {
             rowIndex = writeMetric(rows, rowIndex, entry.getKey(), formatDuration(entry.getValue()), false);
         }
@@ -98,8 +152,10 @@ public class ExportService {
             .append("</row>");
         rowIndex++;
 
-        Map<SessionRecord.SessionType, Long> byType = sessions.stream()
-            .collect(Collectors.groupingBy(SessionRecord::getType, Collectors.summingLong(SessionRecord::getDurationSeconds)));
+        Map<SessionRecord.SessionType, Long> byType = new LinkedHashMap<>();
+        for (SessionAllocation alloc : allocations) {
+            byType.merge(alloc.getOriginalSession().getType(), alloc.getAllocatedActiveSeconds(), Long::sum);
+        }
         for (Map.Entry<SessionRecord.SessionType, Long> entry : byType.entrySet()) {
             rowIndex = writeMetric(rows, rowIndex, entry.getKey().name(), formatDuration(entry.getValue()), false);
         }

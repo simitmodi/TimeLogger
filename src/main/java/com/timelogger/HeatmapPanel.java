@@ -18,6 +18,7 @@ import java.util.Map;
 
 public class HeatmapPanel extends JPanel {
     private Map<LocalDate, Long> dailyDurations = new HashMap<>();
+    private LocalDate referenceDate = null;
 
     public HeatmapPanel() {
         setPreferredSize(new Dimension(260, 180));
@@ -32,8 +33,17 @@ public class HeatmapPanel extends JPanel {
     }
 
     public void setData(Map<LocalDate, Long> dailyDurations) {
+        setData(dailyDurations, null);
+    }
+
+    public void setData(Map<LocalDate, Long> dailyDurations, LocalDate currentStudyDate) {
         this.dailyDurations = dailyDurations != null ? dailyDurations : new HashMap<>();
+        this.referenceDate = currentStudyDate;
         repaint();
+    }
+
+    private LocalDate getEffectiveToday() {
+        return referenceDate != null ? referenceDate : LocalDate.now();
     }
 
     private static class GridConfig {
@@ -47,7 +57,7 @@ public class HeatmapPanel extends JPanel {
     }
 
     private GridConfig getGridConfig(int availableWidth, int cellSpace) {
-        LocalDate today = LocalDate.now();
+        LocalDate today = getEffectiveToday();
         int numWeeks = 9; // strictly 2 months (9 weeks) max
         LocalDate startDate = today.minusDays((numWeeks - 1) * 7).with(TemporalAdjusters.previousOrSame(DayOfWeek.SUNDAY));
         return new GridConfig(numWeeks, startDate);
@@ -73,7 +83,7 @@ public class HeatmapPanel extends JPanel {
         int gap = 4;
         int cellSpace = squareSize + gap;
 
-        LocalDate today = LocalDate.now();
+        LocalDate today = getEffectiveToday();
         int availableWidth = getWidth() - leftMargin - 20;
         GridConfig config = getGridConfig(availableWidth, cellSpace);
         int numWeeks = config.numWeeks;
@@ -169,7 +179,7 @@ public class HeatmapPanel extends JPanel {
         int gap = 4;
         int cellSpace = squareSize + gap;
 
-        LocalDate today = LocalDate.now();
+        LocalDate today = getEffectiveToday();
         int availableWidth = getWidth() - leftMargin - 20;
         GridConfig config = getGridConfig(availableWidth, cellSpace);
         int numWeeks = config.numWeeks;

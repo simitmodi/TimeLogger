@@ -200,8 +200,8 @@
           <div class="export-actions">
             <button class="btn btn-primary btn-sm" id="btnResumeSelectedLog" title="Resume selected session">▶️ Resume Session</button>
             <button class="btn btn-secondary btn-sm" id="btnEditSelectedLog" title="Edit selected session">✏️ Edit Log</button>
-            <button class="btn btn-secondary btn-sm" id="btnExportWeekly">📥 Export Weekly XLSX</button>
-            <button class="btn btn-secondary btn-sm" id="btnExportMonthly">📥 Export Monthly XLSX</button>
+            <button class="btn btn-secondary btn-sm" id="btnExportWeekly" title="Previous completed study week (Mon-Sun)">📥 Export Weekly (Prev. Week)</button>
+            <button class="btn btn-secondary btn-sm" id="btnExportMonthly" title="Previous completed study month">📥 Export Monthly (Prev. Month)</button>
             <button class="btn btn-secondary btn-sm" id="btnExportCustom">📅 Export Custom Range...</button>
             <button class="btn btn-danger btn-sm" id="btnClearAllLogs" title="Clear all logged sessions">🗑️ Clear All Logs</button>
           </div>
@@ -513,6 +513,74 @@
             <label class="checkbox-label">
               <input type="checkbox" id="chkRememberBrowser"> Always launch in Browser (skip prompt)
             </label>
+          </div>
+        </div>
+
+        <div class="card span-2" id="studyDayPrefsCard">
+          <h3>Study Day Preferences</h3>
+          <p class="sd-subtitle">Define when your logical study day begins so after-midnight sessions belong to the right study day.</p>
+
+          <div class="sd-mode-group" role="radiogroup" aria-label="Study day mode">
+            <label class="sd-radio-pill">
+              <input type="radio" name="sdMode" value="CALENDAR" checked>
+              <span>Calendar Day (00:00)</span>
+            </label>
+            <label class="sd-radio-pill">
+              <input type="radio" name="sdMode" value="ADAPTIVE">
+              <span>Adaptive (Sleep Midpoint)</span>
+            </label>
+            <label class="sd-radio-pill">
+              <input type="radio" name="sdMode" value="CUSTOM">
+              <span>Custom Boundary</span>
+            </label>
+          </div>
+
+          <div id="sdAdaptiveFields" class="sd-conditional hidden">
+            <div class="sd-field-row">
+              <label>Typical Bedtime
+                <input type="time" id="sdBedtime" class="styled-input" value="03:00">
+              </label>
+              <label>Typical Wake-up Time
+                <input type="time" id="sdWakeTime" class="styled-input" value="11:00">
+              </label>
+            </div>
+            <div class="sd-recommendation">
+              Recommended boundary: <strong id="sdRecommendedBoundary">07:00 AM</strong>
+            </div>
+          </div>
+
+          <div id="sdCustomFields" class="sd-conditional hidden">
+            <div class="sd-field-row">
+              <label>Custom Daily Boundary
+                <input type="time" id="sdCustomBoundary" class="styled-input" value="07:00">
+              </label>
+            </div>
+          </div>
+
+          <div class="sd-preview-box">
+            <div class="sd-preview-header">
+              <span>Your study day: <strong id="sdReportingWindowText">12:00 AM – 12:00 AM (next day)</strong></span>
+            </div>
+            <div class="sd-timeline-bar" id="sdPreviewBar">
+              <div class="sd-timeline-sleep" id="sdSleepSegment"></div>
+              <div class="sd-timeline-boundary" id="sdBoundaryMarker"></div>
+            </div>
+            <div class="sd-timeline-labels">
+              <span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span>
+            </div>
+            <div class="sd-midnight-note" id="sdMidnightNote">Midnight-to-midnight reporting.</div>
+          </div>
+
+          <div class="sd-warning-box" id="sdDisclosureNote">
+            Changing your study-day boundary recalculates historical analytics, goals and streaks. Your original session records will not be modified.
+          </div>
+
+          <div class="sd-error-msg hidden" id="sdValidationMsg"></div>
+
+          <div class="sd-actions">
+            <button class="btn btn-primary btn-sm" id="btnSdSave">Save Study Day</button>
+            <button class="btn btn-secondary btn-sm" id="btnSdCancel">Cancel</button>
+            <button class="btn btn-secondary btn-sm" id="btnSdReset">Restore Default</button>
           </div>
         </div>
       </div>
@@ -971,6 +1039,37 @@
       <div class="modal-actions">
         <button class="btn btn-primary" id="btnSaveEditSession">Save Changes</button>
         <button class="btn btn-secondary" id="btnCancelEditSession">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Study Day Onboarding Modal -->
+  <div class="modal-overlay hidden" id="studyDayOnboardingModal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 class="modal-title">When do you usually go to sleep and wake up?</h3>
+      </div>
+      <div class="modal-body">
+        <p style="margin-bottom: 12px; color: var(--text-secondary);">
+          TimeLogger can align your study day with your sleep schedule so late-night study sessions count toward the day you started studying.
+        </p>
+        <div class="sd-field-row" style="margin-bottom: 12px;">
+          <label>Typical Bedtime
+            <input type="time" id="onboardBedtime" class="styled-input" value="03:00">
+          </label>
+          <label>Typical Wake-up
+            <input type="time" id="onboardWakeTime" class="styled-input" value="11:00">
+          </label>
+        </div>
+        <div class="sd-recommendation" style="margin-bottom: 10px;">
+          Recommended study-day boundary: <strong id="onboardRecommendedBoundary">07:00 AM</strong>
+        </div>
+        <div class="sd-error-msg hidden" id="onboardValidationMsg"></div>
+      </div>
+      <div class="modal-footer" style="flex-wrap: wrap; gap: 8px;">
+        <button class="btn btn-primary" id="btnOnboardConfigure">Configure my study day</button>
+        <button class="btn btn-secondary" id="btnOnboardCalendar">Keep midnight-to-midnight reporting</button>
+        <button class="btn btn-secondary" id="btnOnboardSkip">Skip for now</button>
       </div>
     </div>
   </div>

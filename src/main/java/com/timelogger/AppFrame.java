@@ -1,5 +1,11 @@
 package com.timelogger;
 
+import com.timelogger.studyday.SessionAllocation;
+import com.timelogger.studyday.StudyDayMode;
+import com.timelogger.studyday.StudyDayPreferences;
+import com.timelogger.studyday.StudyDayRange;
+import com.timelogger.studyday.StudyDayService;
+
 import javax.swing.BorderFactory;
 import javax.swing.DefaultComboBoxModel;
 import javax.swing.DefaultListModel;
@@ -57,6 +63,7 @@ public class AppFrame extends JFrame {
     private final StorageService storageService = new StorageService();
     private final ExportService exportService = new ExportService();
     private final ReminderService reminderService = new ReminderService(storageService);
+    private final StudyDayService studyDayService = new StudyDayService(storageService.loadStudyDayPreferences());
     private RemindersPanel remindersPanel;
 
     // --- System Tray and Notifications ---
@@ -66,7 +73,7 @@ public class AppFrame extends JFrame {
     private boolean stopwatchBreakNotificationSent = false;
     private boolean timerBreakNotificationSent = false;
     private boolean goalNotificationSentToday = false;
-    private LocalDate lastGoalCheckDate = LocalDate.now();
+    private LocalDate lastGoalCheckDate = studyDayService.getCurrentStudyDate();
 
     // --- Insights Tab UI Elements ---
     private final JLabel burnoutRiskLabel = new JLabel("0%", SwingConstants.CENTER);
@@ -603,6 +610,10 @@ public class AppFrame extends JFrame {
         JMenuItem goalMenuItem = new JMenuItem("Set Daily Goal");
         goalMenuItem.addActionListener(e -> promptSetDailyGoal());
         settingsMenu.add(goalMenuItem);
+
+        JMenuItem studyDayMenuItem = new JMenuItem("Study Day Preferences");
+        studyDayMenuItem.addActionListener(e -> showStudyDayPreferencesDialog());
+        settingsMenu.add(studyDayMenuItem);
 
         settingsMenu.addSeparator();
         JMenuItem exitMenuItem = new JMenuItem("Exit");
@@ -2043,8 +2054,10 @@ public class AppFrame extends JFrame {
                 return;
             }
             List<SessionRecord> rawSessionsList = getSessionsForAnalysis();
+            final LocalDate finalTargetDate = targetDate;
             List<SessionRecord> filtered = rawSessionsList.stream()
-                .filter(s -> s.getStartTime().toLocalDate().equals(targetDate))
+                .filter(s -> studyDayService.allocateSession(s).stream()
+                    .anyMatch(a -> a.getStudyDate().equals(finalTargetDate)))
                 .collect(Collectors.toList());
             showSessionsDialog("Sessions for " + dateStr, filtered);
         });
@@ -2314,39 +2327,23 @@ public class AppFrame extends JFrame {
         }
         
         final String finalPeriod = period;
-        LocalDate today = LocalDate.now();
-        boolean isSingleDay = false;
-        LocalDate singleDayTargetDate = today;
-        LocalDate endDate = today;
+        LocalDate today = studyDayService.getCurrentStudyDate();
+        StudyDayRange activeRange = resolveAnalysisRange(finalPeriod);
+        boolean isSingleDay = !activeRange.isAllTime()
+            && activeRange.getStartStudyDate() != null
+            && activeRange.getStartStudyDate().equals(activeRange.getEndStudyDate());
+        LocalDate singleDayTargetDate = isSingleDay ? activeRange.getStartStudyDate() : today;
+        LocalDate endDate = (!activeRange.isAllTime() && activeRange.getEndStudyDate() != null)
+            ? activeRange.getEndStudyDate() : today;
 
-        switch (finalPeriod) {
-            case "Today":
-                isSingleDay = true;
-                singleDayTargetDate = today;
-                endDate = today;
-                break;
-            case "Yesterday":
-                isSingleDay = true;
-                singleDayTargetDate = today.minusDays(1);
-                endDate = today.minusDays(1);
-                break;
-            default:
-                if (finalPeriod.startsWith("Custom: ") && customAnalysisStartDate != null && customAnalysisEndDate != null) {
-                    if (customAnalysisStartDate.equals(customAnalysisEndDate)) {
-                        isSingleDay = true;
-                        singleDayTargetDate = customAnalysisStartDate;
-                    }
-                    endDate = customAnalysisEndDate;
-                } else {
-                    endDate = today;
-                }
-                break;
-        }
+        List<SessionAllocation> allocations = studyDayService.allocateSessions(rawSessions, activeRange);
+        List<SessionRecord> sessions = allocations.stream()
+            .map(SessionAllocation::getOriginalSession)
+            .distinct()
+            .collect(Collectors.toList());
 
-        List<SessionRecord> sessions = getFilteredSessionsForPeriod(finalPeriod);
-        
-        int totalSessions = sessions.size();
-        long totalSeconds = sessions.stream().mapToLong(SessionRecord::getDurationSeconds).sum();
+        int totalSessions = (int) allocations.stream().filter(SessionAllocation::isAttributesDiscreteMetrics).count();
+        long totalSeconds = allocations.stream().mapToLong(SessionAllocation::getAllocatedActiveSeconds).sum();
         
         totalDurationValueLabel.setText(formatDuration(totalSeconds));
 
@@ -2358,27 +2355,32 @@ public class AppFrame extends JFrame {
         }
         
         final String finalTypeFilter = sessionTypeFilter;
-        List<SessionRecord> cardSessions = sessions.stream()
-            .filter(s -> {
-                String desc = s.getDescription() != null ? s.getDescription() : "";
+        List<SessionAllocation> cardAllocations = allocations.stream()
+            .filter(alloc -> {
+                String desc = alloc.getOriginalSession().getDescription() != null
+                    ? alloc.getOriginalSession().getDescription() : "";
                 if ("All".equals(finalTypeFilter)) return true;
                 if ("Questions".equals(finalTypeFilter)) return desc.startsWith("Questions: ");
                 if ("Revision".equals(finalTypeFilter)) return desc.startsWith("Revision: ");
                 if ("Lecture".equals(finalTypeFilter)) return desc.startsWith("Lecture: ");
                 if ("Test".equals(finalTypeFilter)) return desc.startsWith("Test: ");
                 if ("General".equals(finalTypeFilter)) {
-                    return !desc.startsWith("Questions: ") && !desc.startsWith("Revision: ") && !desc.startsWith("Lecture: ") && !desc.startsWith("Test: ");
+                    return !desc.startsWith("Questions: ") && !desc.startsWith("Revision: ")
+                        && !desc.startsWith("Lecture: ") && !desc.startsWith("Test: ");
                 }
                 return true;
             })
             .collect(Collectors.toList());
 
-        int totalCardSessions = cardSessions.size();
-        long totalCardSeconds = cardSessions.stream().mapToLong(SessionRecord::getDurationSeconds).sum();
+        int totalCardSessions = (int) cardAllocations.stream().filter(SessionAllocation::isAttributesDiscreteMetrics).count();
+        if (totalCardSessions == 0 && !cardAllocations.isEmpty()) {
+            totalCardSessions = (int) cardAllocations.stream().map(SessionAllocation::getOriginalSession).distinct().count();
+        }
+        long totalCardSeconds = cardAllocations.stream().mapToLong(SessionAllocation::getAllocatedActiveSeconds).sum();
         long totalCardSpanSeconds = 0;
-        for (SessionRecord s : cardSessions) {
-            long span = java.time.Duration.between(s.getStartTime(), s.getEndTime()).toSeconds();
-            totalCardSpanSeconds += span;
+        for (SessionAllocation alloc : cardAllocations) {
+            long span = java.time.Duration.between(alloc.getIntervalStart(), alloc.getIntervalEnd()).toSeconds();
+            totalCardSpanSeconds += Math.max(0L, span);
         }
         double cardEfficiency = totalCardSpanSeconds > 0 ? ((double) totalCardSeconds / totalCardSpanSeconds) * 100.0 : 100.0;
 
@@ -2392,8 +2394,9 @@ public class AppFrame extends JFrame {
         }
 
         // Active day average (overall)
-        long uniqueDays = sessions.stream()
-            .map(s -> s.getStartTime().toLocalDate())
+        long uniqueDays = allocations.stream()
+            .filter(a -> a.getAllocatedActiveSeconds() > 0)
+            .map(SessionAllocation::getStudyDate)
             .distinct()
             .count();
         if (uniqueDays > 0) {
@@ -2405,14 +2408,14 @@ public class AppFrame extends JFrame {
         // Mid-session breaks (overall)
         long totalSpanSeconds = 0;
         long totalActiveSeconds = 0;
-        for (SessionRecord s : sessions) {
-            long span = java.time.Duration.between(s.getStartTime(), s.getEndTime()).toSeconds();
-            totalSpanSeconds += span;
-            totalActiveSeconds += s.getDurationSeconds();
+        for (SessionAllocation alloc : allocations) {
+            long span = java.time.Duration.between(alloc.getIntervalStart(), alloc.getIntervalEnd()).toSeconds();
+            totalSpanSeconds += Math.max(0L, span);
+            totalActiveSeconds += alloc.getAllocatedActiveSeconds();
         }
         long totalMidSessionBreaks = Math.max(0, totalSpanSeconds - totalActiveSeconds);
 
-        if (totalSessions > 0) {
+        if (totalSessions > 0 || !allocations.isEmpty()) {
             midSessionBreakLabel.setText(String.format("Mid-Session Breaks: %s", formatDuration(totalMidSessionBreaks)));
         } else {
             midSessionBreakLabel.setText("Mid-Session Breaks: 00:00:00");
@@ -2428,10 +2431,10 @@ public class AppFrame extends JFrame {
         java.util.Map<LocalDate, Long> dailyActiveSec = new java.util.HashMap<>();
         java.util.Map<LocalDate, Long> dailyBreakSec = new java.util.HashMap<>();
 
-        for (SessionRecord s : sessions) {
-            LocalDate date = s.getStartTime().toLocalDate();
-            long active = s.getDurationSeconds();
-            long span = java.time.Duration.between(s.getStartTime(), s.getEndTime()).toSeconds();
+        for (SessionAllocation alloc : allocations) {
+            LocalDate date = alloc.getStudyDate();
+            long active = alloc.getAllocatedActiveSeconds();
+            long span = java.time.Duration.between(alloc.getIntervalStart(), alloc.getIntervalEnd()).toSeconds();
             long breakS = Math.max(0, span - active);
 
             dailyActiveSec.put(date, dailyActiveSec.getOrDefault(date, 0L) + active);
@@ -2553,11 +2556,11 @@ public class AppFrame extends JFrame {
                         daysInPeriod = java.time.temporal.ChronoUnit.DAYS.between(customAnalysisStartDate, customAnalysisEndDate) + 1;
                     } else {
                         // All Time
-                        if (rawSessions.isEmpty()) {
+                        if (allocations.isEmpty()) {
                             daysInPeriod = 1;
                         } else {
-                            LocalDate earliest = rawSessions.stream()
-                                .map(s -> s.getStartTime().toLocalDate())
+                            LocalDate earliest = allocations.stream()
+                                .map(SessionAllocation::getStudyDate)
                                 .min(LocalDate::compareTo)
                                 .orElse(today);
                             daysInPeriod = java.time.temporal.ChronoUnit.DAYS.between(earliest, today) + 1;
@@ -2602,13 +2605,16 @@ public class AppFrame extends JFrame {
             });
 
         // Subject distribution chart and most active subject metrics (Filtered)
-        java.util.Map<String, Long> bySubjectFiltered = sessions.stream()
-            .collect(Collectors.groupingBy(SessionRecord::getSubject, Collectors.summingLong(SessionRecord::getDurationSeconds)));
+        java.util.Map<String, Long> bySubjectFiltered = new java.util.LinkedHashMap<>();
+        for (SessionAllocation alloc : allocations) {
+            bySubjectFiltered.merge(alloc.getOriginalSession().getSubject(), alloc.getAllocatedActiveSeconds(), Long::sum);
+        }
         subjectPieChart.setData(bySubjectFiltered);
 
         // Activity distribution chart (Filtered)
         java.util.Map<String, Long> byActivityFiltered = new java.util.LinkedHashMap<>();
-        for (SessionRecord s : sessions) {
+        for (SessionAllocation alloc : allocations) {
+            SessionRecord s = alloc.getOriginalSession();
             String d = s.getDescription() != null ? s.getDescription() : "";
             String cat;
             if (d.startsWith("Questions: ")) {
@@ -2626,7 +2632,7 @@ public class AppFrame extends JFrame {
             } else {
                 cat = "General / Other";
             }
-            byActivityFiltered.put(cat, byActivityFiltered.getOrDefault(cat, 0L) + s.getDurationSeconds());
+            byActivityFiltered.put(cat, byActivityFiltered.getOrDefault(cat, 0L) + alloc.getAllocatedActiveSeconds());
         }
         activityPieChart.setData(byActivityFiltered);
 
@@ -2706,9 +2712,12 @@ public class AppFrame extends JFrame {
             if (revisionSubjectFilter == null) revisionSubjectFilter = "All Subjects";
         }
 
-        for (SessionRecord session : sessions) {
+        for (SessionAllocation alloc : allocations) {
+            SessionRecord session = alloc.getOriginalSession();
             String desc = session.getDescription() != null ? session.getDescription() : "";
-            long sec = session.getDurationSeconds();
+            long sec = alloc.getAllocatedActiveSeconds();
+            int attributedQ = alloc.getAttributedQuestionsSolved();
+            boolean countDiscrete = alloc.isAttributesDiscreteMetrics();
             boolean matchesActivitySubject = "All Subjects".equals(activitySubjectFilter) || session.getSubject().equalsIgnoreCase(activitySubjectFilter);
             boolean matchesRevisionSubject = "All Subjects".equals(revisionSubjectFilter) || session.getSubject().equalsIgnoreCase(revisionSubjectFilter);
 
@@ -2717,13 +2726,13 @@ public class AppFrame extends JFrame {
                 if (matchesActivitySubject) {
                     if (qType.startsWith("DPP Questions")) {
                         dppSec += sec;
-                        dppQ += session.getQuestionsSolved();
+                        dppQ += attributedQ;
                     } else if (qType.startsWith("Practice Book Questions")) {
                         practiceSec += sec;
-                        practiceQ += session.getQuestionsSolved();
+                        practiceQ += attributedQ;
                     } else if (qType.startsWith("Previous Year Questions")) {
                         pyqSec += sec;
-                        pyqQ += session.getQuestionsSolved();
+                        pyqQ += attributedQ;
                     } else {
                         generalSec += sec;
                     }
@@ -2756,7 +2765,7 @@ public class AppFrame extends JFrame {
                             qDesc = "General / Unnamed";
                         }
                         byQuestionTopicDuration.put(qDesc, byQuestionTopicDuration.getOrDefault(qDesc, 0L) + sec);
-                        byQuestionTopicSolved.put(qDesc, byQuestionTopicSolved.getOrDefault(qDesc, 0) + session.getQuestionsSolved());
+                        byQuestionTopicSolved.put(qDesc, byQuestionTopicSolved.getOrDefault(qDesc, 0) + attributedQ);
                     }
                 }
             } else if (desc.startsWith("Revision: ")) {
@@ -2771,8 +2780,10 @@ public class AppFrame extends JFrame {
             } else if (desc.startsWith("Test: ")) {
                 if (matchesActivitySubject) {
                     testSec += sec;
-                    int[] tm = parseTestMetrics(desc);
-                    testAskedTotal += tm[0];
+                    if (countDiscrete) {
+                        int[] tm = parseTestMetrics(desc);
+                        testAskedTotal += tm[0];
+                    }
                 }
             } else if (!desc.startsWith("Lecture: ")) {
                 if (matchesActivitySubject) {
@@ -2880,7 +2891,9 @@ public class AppFrame extends JFrame {
         final String finalTestTyp = testTypFilter;
         final String finalTestTop = testTopFilter;
 
-        displayedTestSessions = sessions.stream()
+        displayedTestSessions = allocations.stream()
+            .filter(SessionAllocation::isAttributesDiscreteMetrics)
+            .map(SessionAllocation::getOriginalSession)
             .filter(s -> {
                 String d = s.getDescription() != null ? s.getDescription() : "";
                 if (!d.startsWith("Test: ")) return false;
@@ -2945,23 +2958,19 @@ public class AppFrame extends JFrame {
             displayedTestSessions.size(), sumTestAsked, sumTestCorrect, totalAccStr, totalAvgTStr
         ));
 
-        // Day of Week breakdown (Always Last 7 Days)
-        List<SessionRecord> last7DaysSessions = rawSessions.stream()
-            .filter(s -> {
-                LocalDate sDate = s.getStartTime().toLocalDate();
-                return !sDate.isBefore(today.minusDays(6)) && !sDate.isAfter(today);
-            })
-            .collect(Collectors.toList());
-        java.util.Map<java.time.DayOfWeek, Long> byDay = last7DaysSessions.stream()
-            .collect(Collectors.groupingBy(
-                s -> s.getStartTime().getDayOfWeek(),
-                Collectors.summingLong(SessionRecord::getDurationSeconds)
-            ));
+        // Day of Week breakdown (Always Last 7 Days using logical study dates)
+        StudyDayRange last7Range = studyDayService.resolvePeriod("Last 7 Days");
+        List<SessionAllocation> last7Allocations = studyDayService.allocateSessions(rawSessions, last7Range);
+        java.util.Map<java.time.DayOfWeek, Long> byDay = new java.util.HashMap<>();
+        for (SessionAllocation alloc : last7Allocations) {
+            byDay.merge(alloc.getStudyDate().getDayOfWeek(), alloc.getAllocatedActiveSeconds(), Long::sum);
+        }
         weeklyBarChartPanel.setData(byDay);
 
         // Update session timeline (either single-day detailed timeline or multi-day average timeline)
+        java.time.LocalTime effectiveBoundary = studyDayService.getEffectiveBoundary();
         if (isSingleDay) {
-            dailyTimelinePanel.setSingleDayData(rawSessions, singleDayTargetDate);
+            dailyTimelinePanel.setSingleDayData(rawSessions, singleDayTargetDate, effectiveBoundary);
         } else {
             // Find days in period
             long daysInPeriod = 1;
@@ -2985,11 +2994,11 @@ public class AppFrame extends JFrame {
                         daysInPeriod = java.time.temporal.ChronoUnit.DAYS.between(customAnalysisStartDate, customAnalysisEndDate) + 1;
                     } else {
                         // All Time
-                        if (rawSessions.isEmpty()) {
+                        if (allocations.isEmpty()) {
                             daysInPeriod = 1;
                         } else {
-                            LocalDate earliest = rawSessions.stream()
-                                .map(s -> s.getStartTime().toLocalDate())
+                            LocalDate earliest = allocations.stream()
+                                .map(SessionAllocation::getStudyDate)
                                 .min(LocalDate::compareTo)
                                 .orElse(today);
                             daysInPeriod = java.time.temporal.ChronoUnit.DAYS.between(earliest, today) + 1;
@@ -3000,7 +3009,7 @@ public class AppFrame extends JFrame {
             if (daysInPeriod <= 0) {
                 daysInPeriod = 1;
             }
-            dailyTimelinePanel.setAverageData(sessions, daysInPeriod);
+            dailyTimelinePanel.setAverageData(allocations, daysInPeriod, effectiveBoundary);
         }
 
         if (timelineBorder != null) {
@@ -3031,44 +3040,26 @@ public class AppFrame extends JFrame {
             }
         }
 
-        // Heatmap update (always last 365 days)
+        // Heatmap update (always last 365 logical study days)
         LocalDate heatmapStart = today.minusDays(365);
-        java.util.Map<LocalDate, Long> dailyDurations = rawSessions.stream()
-            .filter(s -> !s.getStartTime().toLocalDate().isBefore(heatmapStart))
-            .collect(Collectors.groupingBy(
-                s -> s.getStartTime().toLocalDate(),
-                Collectors.summingLong(SessionRecord::getDurationSeconds)
-            ));
-        heatmapPanel.setData(dailyDurations);
+        java.util.Map<LocalDate, Long> dailyDurations = studyDayService.aggregateByStudyDay(rawSessions);
+        dailyDurations.entrySet().removeIf(e -> e.getKey().isBefore(heatmapStart));
+        heatmapPanel.setData(dailyDurations, today);
+    }
+
+    private StudyDayRange resolveAnalysisRange(String period) {
+        if (period != null && period.startsWith("Custom: ") && customAnalysisStartDate != null && customAnalysisEndDate != null) {
+            return studyDayService.resolveDateRange("Custom", customAnalysisStartDate, customAnalysisEndDate);
+        }
+        return studyDayService.resolvePeriod(period, customAnalysisStartDate, customAnalysisEndDate);
     }
 
     private List<SessionRecord> getFilteredSessionsForPeriod(String period) {
         List<SessionRecord> rawSessions = getSessionsForAnalysis();
-        LocalDate today = LocalDate.now();
-        return rawSessions.stream()
-            .filter(s -> {
-                LocalDate sDate = s.getStartTime().toLocalDate();
-                switch (period) {
-                    case "Today":
-                        return sDate.equals(today);
-                    case "Yesterday":
-                        return sDate.equals(today.minusDays(1));
-                    case "This Week":
-                        LocalDate startOfWeek = today.with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY));
-                        return !sDate.isBefore(startOfWeek) && !sDate.isAfter(today);
-                    case "Last 7 Days":
-                        return !sDate.isBefore(today.minusDays(6)) && !sDate.isAfter(today);
-                    case "This Month":
-                        return sDate.getYear() == today.getYear() && sDate.getMonth() == today.getMonth();
-                    case "Last 30 Days":
-                        return !sDate.isBefore(today.minusDays(29)) && !sDate.isAfter(today);
-                    default:
-                        if (period.startsWith("Custom: ") && customAnalysisStartDate != null && customAnalysisEndDate != null) {
-                            return !sDate.isBefore(customAnalysisStartDate) && !sDate.isAfter(customAnalysisEndDate);
-                        }
-                        return true; // All Time
-                }
-            })
+        StudyDayRange range = resolveAnalysisRange(period);
+        return studyDayService.allocateSessions(rawSessions, range).stream()
+            .map(SessionAllocation::getOriginalSession)
+            .distinct()
             .collect(Collectors.toList());
     }
 
@@ -3316,13 +3307,15 @@ public class AppFrame extends JFrame {
         if (subject == null || subject.trim().isEmpty() || "-".equals(subject.trim())) {
             return "Today: 0m • Pauses: " + currentSessionPauseCount;
         }
-        LocalDate today = LocalDate.now();
+        LocalDate today = studyDayService.getCurrentStudyDate();
         List<SessionRecord> all = storageService.loadSessions();
         long totalSecToday = 0;
         for (SessionRecord s : all) {
-            if (s.getStartTime() != null && s.getStartTime().toLocalDate().equals(today)) {
-                if (subject.equalsIgnoreCase(s.getSubject())) {
-                    totalSecToday += s.getDurationSeconds();
+            if (s.getStartTime() != null && subject.equalsIgnoreCase(s.getSubject())) {
+                for (SessionAllocation alloc : studyDayService.allocateSession(s)) {
+                    if (alloc.getStudyDate().equals(today)) {
+                        totalSecToday += alloc.getAllocatedActiveSeconds();
+                    }
                 }
             }
         }
@@ -4298,30 +4291,21 @@ public class AppFrame extends JFrame {
     }
 
     private void exportWeeklyReport() {
-        LocalDate today = LocalDate.now();
-        LocalDate lastMonday = today.minusDays(today.getDayOfWeek().getValue() - 1);
-        LocalDate weekStart = lastMonday.minusWeeks(1);
-        LocalDate weekEnd = lastMonday.minusDays(1);
+        StudyDayRange range = studyDayService.resolvePeriod("Previous Completed Week");
+        List<SessionRecord> allSessions = storageService.loadSessions();
+        List<SessionAllocation> allocations = studyDayService.allocateSessions(allSessions, range);
 
-        List<SessionRecord> sessions = storageService.loadSessions().stream()
-            .filter(session -> {
-                LocalDate sessionDate = session.getEndTime().toLocalDate();
-                return !sessionDate.isBefore(weekStart) && !sessionDate.isAfter(weekEnd);
-            })
-            .collect(Collectors.toList());
-
-        if (sessions.isEmpty()) {
+        if (allocations.isEmpty()) {
             JOptionPane.showMessageDialog(this,
-                "No sessions found for the previous calendar week (" + weekStart + " to " + weekEnd + ") to export.",
+                "No sessions found for the previous completed study week (" + range.getStartStudyDate() + " to " + range.getEndStudyDate() + ") to export.",
                 "No Data",
                 JOptionPane.INFORMATION_MESSAGE);
             return;
         }
 
-        String period = weekStart + " to " + weekEnd;
-        String fileName = "timelog-weekly-" + weekStart + "_to_" + weekEnd + ".xlsx";
+        String fileName = "timelog-weekly-" + range.getStartStudyDate() + "_to_" + range.getEndStudyDate() + ".xlsx";
         Path outputFile = storageService.getAppDirectory().resolve(fileName);
-        exportService.exportReport(outputFile, sessions, period);
+        exportService.exportReport(outputFile, allSessions, studyDayService.getPreferences(), range);
 
         JOptionPane.showMessageDialog(this,
             "Exported report to:\n" + outputFile,
@@ -4330,29 +4314,22 @@ public class AppFrame extends JFrame {
     }
 
     private void exportMonthlyReport() {
-        YearMonth previousMonth = YearMonth.now().minusMonths(1);
-        LocalDate monthStart = previousMonth.atDay(1);
-        LocalDate monthEnd = previousMonth.atEndOfMonth();
+        StudyDayRange range = studyDayService.resolvePeriod("Previous Completed Month");
+        List<SessionRecord> allSessions = storageService.loadSessions();
+        List<SessionAllocation> allocations = studyDayService.allocateSessions(allSessions, range);
 
-        List<SessionRecord> sessions = storageService.loadSessions().stream()
-            .filter(session -> {
-                LocalDate sessionDate = session.getEndTime().toLocalDate();
-                return !sessionDate.isBefore(monthStart) && !sessionDate.isAfter(monthEnd);
-            })
-            .collect(Collectors.toList());
-
-        if (sessions.isEmpty()) {
+        if (allocations.isEmpty()) {
             JOptionPane.showMessageDialog(this,
-                "No sessions found for previous month (" + previousMonth + ") to export.",
+                "No sessions found for previous completed study month (" + range.getStartStudyDate() + " to " + range.getEndStudyDate() + ") to export.",
                 "No Data",
                 JOptionPane.INFORMATION_MESSAGE);
             return;
         }
 
-        String period = previousMonth.toString();
-        String fileName = "timelog-monthly-" + previousMonth + ".xlsx";
+        YearMonth ym = YearMonth.from(range.getStartStudyDate());
+        String fileName = "timelog-monthly-" + ym + ".xlsx";
         Path outputFile = storageService.getAppDirectory().resolve(fileName);
-        exportService.exportReport(outputFile, sessions, period);
+        exportService.exportReport(outputFile, allSessions, studyDayService.getPreferences(), range);
 
         JOptionPane.showMessageDialog(this,
             "Exported report to:\n" + outputFile,
@@ -4361,30 +4338,27 @@ public class AppFrame extends JFrame {
     }
 
     private void exportCustomRangeReport() {
-        DateRange dr = promptDateRange("Select Export Date Range", LocalDate.now().minusDays(7), LocalDate.now());
+        LocalDate currentStudyToday = studyDayService.getCurrentStudyDate();
+        DateRange dr = promptDateRange("Select Export Study Date Range", currentStudyToday.minusDays(7), currentStudyToday);
         if (dr == null) {
             return;
         }
 
-        List<SessionRecord> sessions = storageService.loadSessions().stream()
-            .filter(session -> {
-                LocalDate sessionDate = session.getEndTime().toLocalDate();
-                return !sessionDate.isBefore(dr.startDate) && !sessionDate.isAfter(dr.endDate);
-            })
-            .collect(Collectors.toList());
+        StudyDayRange range = studyDayService.resolveDateRange("Custom", dr.startDate, dr.endDate);
+        List<SessionRecord> allSessions = storageService.loadSessions();
+        List<SessionAllocation> allocations = studyDayService.allocateSessions(allSessions, range);
 
-        if (sessions.isEmpty()) {
+        if (allocations.isEmpty()) {
             JOptionPane.showMessageDialog(this,
-                "No sessions found for the selected date range (" + dr.startDate + " to " + dr.endDate + ") to export.",
+                "No sessions found for the selected study date range (" + dr.startDate + " to " + dr.endDate + ") to export.",
                 "No Data",
                 JOptionPane.INFORMATION_MESSAGE);
             return;
         }
 
-        String period = dr.startDate + " to " + dr.endDate;
         String fileName = "timelog-custom-" + dr.startDate + "_to_" + dr.endDate + ".xlsx";
         Path outputFile = storageService.getAppDirectory().resolve(fileName);
-        exportService.exportReport(outputFile, sessions, period);
+        exportService.exportReport(outputFile, allSessions, studyDayService.getPreferences(), range);
 
         JOptionPane.showMessageDialog(this,
             "Exported report to:\n" + outputFile,
@@ -4398,35 +4372,10 @@ public class AppFrame extends JFrame {
         String period = (String) analysisPeriodCombo.getSelectedItem();
         if (period == null) period = "All Time";
         
-        final String finalPeriod = period;
-        LocalDate today = LocalDate.now();
-        List<SessionRecord> sessions = rawSessions.stream()
-            .filter(s -> {
-                LocalDate sDate = s.getStartTime().toLocalDate();
-                switch (finalPeriod) {
-                    case "Today":
-                        return sDate.equals(today);
-                    case "Yesterday":
-                        return sDate.equals(today.minusDays(1));
-                    case "This Week":
-                        LocalDate startOfWeek = today.with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY));
-                        return !sDate.isBefore(startOfWeek) && !sDate.isAfter(today);
-                    case "Last 7 Days":
-                        return !sDate.isBefore(today.minusDays(6)) && !sDate.isAfter(today);
-                    case "This Month":
-                        return sDate.getYear() == today.getYear() && sDate.getMonth() == today.getMonth();
-                    case "Last 30 Days":
-                        return !sDate.isBefore(today.minusDays(29)) && !sDate.isAfter(today);
-                    default:
-                        if (finalPeriod.startsWith("Custom: ") && customAnalysisStartDate != null && customAnalysisEndDate != null) {
-                            return !sDate.isBefore(customAnalysisStartDate) && !sDate.isAfter(customAnalysisEndDate);
-                        }
-                        return true; // All Time
-                }
-            })
-            .collect(Collectors.toList());
+        StudyDayRange range = resolveAnalysisRange(period);
+        List<SessionAllocation> allocations = studyDayService.allocateSessions(rawSessions, range);
 
-        if (sessions.isEmpty()) {
+        if (allocations.isEmpty()) {
             JOptionPane.showMessageDialog(this,
                 "No sessions found for the current period (" + period + ") to export.",
                 "No Data",
@@ -4437,7 +4386,7 @@ public class AppFrame extends JFrame {
         String safePeriod = period.replace(":", "").replace(" ", "_");
         String fileName = "timelog-analysis-" + safePeriod + ".xlsx";
         Path outputFile = storageService.getAppDirectory().resolve(fileName);
-        exportService.exportReport(outputFile, sessions, period);
+        exportService.exportReport(outputFile, rawSessions, studyDayService.getPreferences(), range);
 
         JOptionPane.showMessageDialog(this,
             "Exported report to:\n" + outputFile,
@@ -4707,7 +4656,7 @@ public class AppFrame extends JFrame {
     }
 
     public GoalStreakStats calculateGoalStreakStats() {
-        return calculateGoalStreakStats(LocalDate.now());
+        return calculateGoalStreakStats(studyDayService.getCurrentStudyDate());
     }
 
     public GoalStreakStats calculateGoalStreakStats(LocalDate upToDate) {
@@ -4722,13 +4671,8 @@ public class AppFrame extends JFrame {
             sessions = getSessionsForAnalysis();
         }
         
-        // Group seconds by date
-        java.util.Map<LocalDate, Long> secondsPerDay = new java.util.HashMap<>();
-        for (SessionRecord session : sessions) {
-            LocalDate date = session.getStartTime().toLocalDate();
-            long sec = session.getDurationSeconds();
-            secondsPerDay.put(date, secondsPerDay.getOrDefault(date, 0L) + sec);
-        }
+        // Group allocated seconds by logical study date
+        java.util.Map<LocalDate, Long> secondsPerDay = studyDayService.aggregateByStudyDay(sessions);
         
         stats.todayMinutes = (int) (secondsPerDay.getOrDefault(upToDate, 0L) / 60);
         stats.todayGoalMet = stats.todayMinutes >= stats.dailyGoalMinutes;
@@ -4757,13 +4701,12 @@ public class AppFrame extends JFrame {
         stats.currentStreak = currentStreak;
         
         // 2. Calculate Max Streak
-        if (sessions.isEmpty()) {
+        if (secondsPerDay.isEmpty()) {
             stats.maxStreak = 0;
             return stats;
         }
         
-        LocalDate earliest = sessions.stream()
-            .map(s -> s.getStartTime().toLocalDate())
+        LocalDate earliest = secondsPerDay.keySet().stream()
             .min(LocalDate::compareTo)
             .orElse(upToDate);
             
@@ -4824,6 +4767,89 @@ public class AppFrame extends JFrame {
         }
     }
 
+    private void showStudyDayPreferencesDialog() {
+        StudyDayPreferences current = storageService.loadStudyDayPreferences();
+        StudyDayPreferencesDialog dialog = new StudyDayPreferencesDialog(this, current);
+        dialog.setVisible(true);
+        StudyDayPreferences updated = dialog.getResultPreferences();
+        if (updated != null) {
+            applyStudyDayPreferences(updated);
+        }
+    }
+
+    private void applyStudyDayPreferences(StudyDayPreferences updated) {
+        try {
+            storageService.saveStudyDayPreferences(updated);
+            studyDayService.setPreferences(updated);
+            LocalDate newToday = studyDayService.getCurrentStudyDate();
+            lastGoalCheckDate = newToday;
+            GoalStreakStats stats = calculateGoalStreakStats(newToday);
+            // Avoid retroactive notification spam if today's goal is already met after boundary change
+            goalNotificationSentToday = stats.todayGoalMet;
+            refreshLogsSubjects();
+            refreshAnalysis();
+            refreshInsights();
+            updateStopwatchSessionDetails();
+        } catch (Exception ex) {
+            JOptionPane.showMessageDialog(this,
+                "Unable to save Study Day preferences:\n" + ex.getMessage(),
+                "Save Error",
+                JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    public void maybeShowStudyDayOnboarding() {
+        StudyDayPreferences prefs = storageService.loadStudyDayPreferences();
+        if (prefs.isOnboardingCompleted()) {
+            return;
+        }
+        String[] options = {
+            "Configure my study day",
+            "Keep midnight-to-midnight reporting",
+            "Skip for now"
+        };
+        int choice = JOptionPane.showOptionDialog(
+            this,
+            "<html><body style='width: 380px;'>"
+                + "<b>When do you usually go to sleep and wake up?</b><br><br>"
+                + "If you study after midnight, Adaptive Study Day can group those sessions with the day you started studying "
+                + "instead of splitting them at 12:00 AM."
+                + "</body></html>",
+            "Adaptive Study Day",
+            JOptionPane.DEFAULT_OPTION,
+            JOptionPane.QUESTION_MESSAGE,
+            null,
+            options,
+            options[0]
+        );
+
+        if (choice == 0) {
+            StudyDayPreferencesDialog dlg = new StudyDayPreferencesDialog(
+                this,
+                new StudyDayPreferences(
+                    StudyDayPreferences.CURRENT_VERSION,
+                    StudyDayMode.ADAPTIVE,
+                    prefs.getBedtime(),
+                    prefs.getWakeTime(),
+                    prefs.getCustomBoundary(),
+                    true
+                )
+            );
+            dlg.setVisible(true);
+            StudyDayPreferences updated = dlg.getResultPreferences();
+            if (updated != null) {
+                applyStudyDayPreferences(updated);
+            } else {
+                storageService.saveStudyDayPreferences(prefs.withOnboardingCompleted(true));
+                studyDayService.setPreferences(storageService.loadStudyDayPreferences());
+            }
+        } else if (choice == 1 || choice == 2 || choice == JOptionPane.CLOSED_OPTION) {
+            StudyDayPreferences completed = prefs.withOnboardingCompleted(true);
+            storageService.saveStudyDayPreferences(completed);
+            studyDayService.setPreferences(completed);
+        }
+    }
+
     public void updateTheme(ThemeManager.AppTheme theme) {
         ThemeManager.saveTheme(theme);
         ThemeManager.ThemeColors colors = ThemeManager.getColors(theme);
@@ -4872,8 +4898,14 @@ public class AppFrame extends JFrame {
     private String getSessionValueForColumn(SessionRecord session, int col, java.time.format.DateTimeFormatter dateFormatter, java.time.format.DateTimeFormatter timeFormatter) {
         switch (col) {
             case 0: {
-                String dayOfWeekName = session.getStartTime().getDayOfWeek().getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.getDefault());
-                return session.getStartTime().toLocalDate().format(dateFormatter) + " (" + dayOfWeekName + ")";
+                LocalDate calDate = session.getStartTime().toLocalDate();
+                LocalDate studyDate = studyDayService.getStudyDate(session.getStartTime());
+                String dayOfWeekName = calDate.getDayOfWeek().getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.getDefault());
+                String base = calDate.format(dateFormatter) + " (" + dayOfWeekName + ")";
+                if (!studyDate.equals(calDate)) {
+                    return base + " [Study: " + studyDate.format(dateFormatter) + "]";
+                }
+                return base;
             }
             case 1: return session.getType().name();
             case 2: return session.getSubject();
@@ -5566,23 +5598,24 @@ public class AppFrame extends JFrame {
     }
 
     private void refreshInsights() {
-        List<SessionRecord> allSessions = storageService.loadSessions();
-        LocalDate today = LocalDate.now();
-        LocalDate sevenDaysAgo = today.minusDays(6);
-
-        // Filter sessions in the last 7 days
-        List<SessionRecord> recentSessions = allSessions.stream()
-            .filter(s -> !s.getStartTime().toLocalDate().isBefore(sevenDaysAgo) && !s.getStartTime().toLocalDate().isAfter(today))
+        List<SessionRecord> allSessions = getSessionsForAnalysis();
+        LocalDate today = studyDayService.getCurrentStudyDate();
+        StudyDayRange last7Range = studyDayService.resolvePeriod("Last 7 Days");
+        List<SessionAllocation> recentAllocations = studyDayService.allocateSessions(allSessions, last7Range);
+        List<SessionRecord> recentSessions = recentAllocations.stream()
+            .filter(SessionAllocation::isAttributesDiscreteMetrics)
+            .map(SessionAllocation::getOriginalSession)
             .collect(Collectors.toList());
 
         // 1. Total Hours Tracked
-        double totalHours = recentSessions.stream()
-            .mapToLong(SessionRecord::getDurationSeconds)
+        double totalHours = recentAllocations.stream()
+            .mapToLong(SessionAllocation::getAllocatedActiveSeconds)
             .sum() / 3600.0;
 
         // 2. Active Days Count
-        java.util.Set<LocalDate> activeDates = recentSessions.stream()
-            .map(s -> s.getStartTime().toLocalDate())
+        java.util.Set<LocalDate> activeDates = recentAllocations.stream()
+            .filter(a -> a.getAllocatedActiveSeconds() > 0)
+            .map(SessionAllocation::getStudyDate)
             .collect(Collectors.toSet());
         int activeDaysCount = activeDates.size();
 
@@ -5609,24 +5642,21 @@ public class AppFrame extends JFrame {
         }
 
         // 5. Average Break Ratio
-        // We group sessions by date. For each active date, we sort by start time.
-        // Active time = sum of session durations.
-        // Break time = sum of idle gaps between sessions.
         double totalBreakRatioSum = 0;
         int activeDaysWithSessions = 0;
         
-        java.util.Map<LocalDate, List<SessionRecord>> sessionsByDate = recentSessions.stream()
-            .collect(Collectors.groupingBy(s -> s.getStartTime().toLocalDate()));
+        java.util.Map<LocalDate, List<SessionAllocation>> allocsByDate = recentAllocations.stream()
+            .collect(Collectors.groupingBy(SessionAllocation::getStudyDate));
 
-        for (java.util.Map.Entry<LocalDate, List<SessionRecord>> entry : sessionsByDate.entrySet()) {
-            List<SessionRecord> dailySessions = new ArrayList<>(entry.getValue());
-            dailySessions.sort(java.util.Comparator.comparing(SessionRecord::getStartTime));
+        for (java.util.Map.Entry<LocalDate, List<SessionAllocation>> entry : allocsByDate.entrySet()) {
+            List<SessionAllocation> dailyAllocs = new ArrayList<>(entry.getValue());
+            dailyAllocs.sort(java.util.Comparator.comparing(SessionAllocation::getIntervalStart));
             
-            long activeSeconds = dailySessions.stream().mapToLong(SessionRecord::getDurationSeconds).sum();
+            long activeSeconds = dailyAllocs.stream().mapToLong(SessionAllocation::getAllocatedActiveSeconds).sum();
             long breakSeconds = 0;
-            for (int i = 0; i < dailySessions.size() - 1; i++) {
-                LocalDateTime endPrev = dailySessions.get(i).getEndTime();
-                LocalDateTime startNext = dailySessions.get(i+1).getStartTime();
+            for (int i = 0; i < dailyAllocs.size() - 1; i++) {
+                LocalDateTime endPrev = dailyAllocs.get(i).getIntervalEnd();
+                LocalDateTime startNext = dailyAllocs.get(i + 1).getIntervalStart();
                 long gap = java.time.Duration.between(endPrev, startNext).toSeconds();
                 if (gap > 0) {
                     breakSeconds += gap;
@@ -5679,10 +5709,10 @@ public class AppFrame extends JFrame {
         // Calculate mid-session breaks & efficiency for the last 7 days
         long totalSpanSeconds = 0;
         long totalActiveSeconds = 0;
-        for (SessionRecord s : recentSessions) {
-            long span = java.time.Duration.between(s.getStartTime(), s.getEndTime()).toSeconds();
-            totalSpanSeconds += span;
-            totalActiveSeconds += s.getDurationSeconds();
+        for (SessionAllocation alloc : recentAllocations) {
+            long span = java.time.Duration.between(alloc.getIntervalStart(), alloc.getIntervalEnd()).toSeconds();
+            totalSpanSeconds += Math.max(0L, span);
+            totalActiveSeconds += alloc.getAllocatedActiveSeconds();
         }
         long totalMidSessionBreaks = Math.max(0, totalSpanSeconds - totalActiveSeconds);
         double efficiencyVal = totalSpanSeconds > 0 ? ((double) totalActiveSeconds / totalSpanSeconds) * 100.0 : 100.0;
@@ -5873,7 +5903,7 @@ public class AppFrame extends JFrame {
     private long lastGoalCheckMillis = 0;
 
     private void checkGoalAchievement(long activeSeconds) {
-        LocalDate today = LocalDate.now();
+        LocalDate today = studyDayService.getCurrentStudyDate();
         if (!today.equals(lastGoalCheckDate)) {
             goalNotificationSentToday = false;
             lastGoalCheckDate = today;
@@ -5984,10 +6014,11 @@ public class AppFrame extends JFrame {
     }
 
     private static class DailyTimelinePanel extends JPanel {
-        private List<SessionRecord> sessions = new ArrayList<>();
+        private List<SessionAllocation> allocations = new ArrayList<>();
         private boolean isAverageMode = false;
         private long daysInPeriod = 1;
         private LocalDate targetDate;
+        private java.time.LocalTime boundary = java.time.LocalTime.MIDNIGHT;
 
         public DailyTimelinePanel() {
             setOpaque(false);
@@ -5995,40 +6026,43 @@ public class AppFrame extends JFrame {
             setToolTipText("");
         }
 
-        public void setSingleDayData(List<SessionRecord> allSessions, LocalDate targetDate) {
+        public void setSingleDayData(List<SessionRecord> allSessions, LocalDate targetDate, java.time.LocalTime boundary) {
             this.isAverageMode = false;
             this.daysInPeriod = 1;
             this.targetDate = targetDate;
-            this.sessions = allSessions.stream()
-                .filter(s -> s.getStartTime().toLocalDate().equals(targetDate))
-                .sorted(java.util.Comparator.comparing(SessionRecord::getStartTime))
-                .collect(Collectors.toList());
+            this.boundary = boundary != null ? boundary : java.time.LocalTime.MIDNIGHT;
+            List<SessionAllocation> dayAllocs = new ArrayList<>();
+            for (SessionRecord s : allSessions) {
+                for (SessionAllocation a : StudyDayService.allocateSession(s, this.boundary)) {
+                    if (a.getStudyDate().equals(targetDate)) {
+                        dayAllocs.add(a);
+                    }
+                }
+            }
+            dayAllocs.sort(java.util.Comparator.comparing(SessionAllocation::getIntervalStart));
+            this.allocations = dayAllocs;
             repaint();
         }
 
-        public void setAverageData(List<SessionRecord> filteredSessions, long daysInPeriod) {
+        public void setAverageData(List<SessionAllocation> filteredAllocations, long daysInPeriod, java.time.LocalTime boundary) {
             this.isAverageMode = true;
             this.daysInPeriod = Math.max(1, daysInPeriod);
             this.targetDate = null;
-            this.sessions = new ArrayList<>(filteredSessions);
+            this.boundary = boundary != null ? boundary : java.time.LocalTime.MIDNIGHT;
+            this.allocations = new ArrayList<>(filteredAllocations);
             repaint();
         }
 
-        private int countDaysActiveAt(int minuteOfDay) {
+        private int countDaysActiveAt(int offsetFromBoundaryMin) {
+            int boundaryMin = StudyDayService.toMinutes(boundary);
             java.util.Set<LocalDate> activeDates = new java.util.HashSet<>();
-            for (SessionRecord s : sessions) {
-                LocalDate date = s.getStartTime().toLocalDate();
-                int startMin = s.getStartTime().toLocalTime().toSecondOfDay() / 60;
-                int endMin = s.getEndTime().toLocalTime().toSecondOfDay() / 60;
-                
-                if (endMin < startMin) { // Spans midnight
-                    if (minuteOfDay >= startMin || minuteOfDay <= endMin) {
-                        activeDates.add(date);
-                    }
-                } else {
-                    if (minuteOfDay >= startMin && minuteOfDay <= endMin) {
-                        activeDates.add(date);
-                    }
+            for (SessionAllocation alloc : allocations) {
+                LocalDate date = alloc.getStudyDate();
+                LocalDateTime dayStart = StudyDayService.getDayStart(date, boundary);
+                long startOffset = java.time.Duration.between(dayStart, alloc.getIntervalStart()).toMinutes();
+                long endOffset = java.time.Duration.between(dayStart, alloc.getIntervalEnd()).toMinutes();
+                if (offsetFromBoundaryMin >= startOffset && offsetFromBoundaryMin <= endOffset) {
+                    activeDates.add(date);
                 }
             }
             return activeDates.size();
@@ -6036,8 +6070,8 @@ public class AppFrame extends JFrame {
 
         @Override
         public String getToolTipText(MouseEvent e) {
-            if (sessions.isEmpty()) {
-                return isAverageMode ? "No study sessions logged in this period." : "No sessions tracked on this day.";
+            if (allocations.isEmpty()) {
+                return isAverageMode ? "No study sessions logged in this period." : "No sessions tracked on this study day.";
             }
 
             int w = getWidth();
@@ -6048,27 +6082,27 @@ public class AppFrame extends JFrame {
             int mouseX = e.getX();
             if (mouseX < paddingLeft || mouseX > w - paddingRight) return null;
 
+            int boundaryMin = StudyDayService.toMinutes(boundary);
+
             if (isAverageMode) {
                 double ratio = (double) (mouseX - paddingLeft) / chartW;
                 int totalMinutes = 24 * 60;
-                int minuteOfDay = (int) (ratio * totalMinutes);
-                if (minuteOfDay < 0) minuteOfDay = 0;
-                if (minuteOfDay >= totalMinutes) minuteOfDay = totalMinutes - 1;
+                int offsetMin = (int) (ratio * totalMinutes);
+                if (offsetMin < 0) offsetMin = 0;
+                if (offsetMin >= totalMinutes) offsetMin = totalMinutes - 1;
 
-                int hour = minuteOfDay / 60;
-                int minute = minuteOfDay % 60;
+                int actualMinOfDay = (boundaryMin + offsetMin) % totalMinutes;
+                int hour = actualMinOfDay / 60;
+                int minute = actualMinOfDay % 60;
                 String timeStr = String.format("%02d:%02d", hour, minute);
 
-                int activeDays = countDaysActiveAt(minuteOfDay);
+                int activeDays = countDaysActiveAt(offsetMin);
                 double percentage = (double) activeDays * 100.0 / daysInPeriod;
                 return String.format("<html><b>Time of Day:</b> %s<br><b>Study Frequency:</b> %.1f%% (%d / %d days)</html>",
                     timeStr, percentage, activeDays, daysInPeriod);
             } else {
-                LocalDateTime firstStart = sessions.get(0).getStartTime();
-                LocalDateTime lastEnd = sessions.get(sessions.size() - 1).getEndTime();
-                
-                LocalDateTime timelineStart = firstStart.minusMinutes(30);
-                LocalDateTime timelineEnd = lastEnd.plusMinutes(30);
+                LocalDateTime timelineStart = StudyDayService.getDayStart(targetDate, boundary);
+                LocalDateTime timelineEnd = StudyDayService.getDayEnd(targetDate, boundary);
 
                 long totalTimelineSec = java.time.Duration.between(timelineStart, timelineEnd).toSeconds();
                 if (totalTimelineSec <= 0) return null;
@@ -6077,10 +6111,11 @@ public class AppFrame extends JFrame {
                 long offsetSeconds = (long) (ratio * totalTimelineSec);
                 LocalDateTime hoverTime = timelineStart.plusSeconds(offsetSeconds);
 
-                for (SessionRecord s : sessions) {
-                    if (!hoverTime.isBefore(s.getStartTime()) && !hoverTime.isAfter(s.getEndTime())) {
-                        long activeSec = s.getDurationSeconds();
-                        long spanSec = java.time.Duration.between(s.getStartTime(), s.getEndTime()).toSeconds();
+                for (SessionAllocation alloc : allocations) {
+                    if (!hoverTime.isBefore(alloc.getIntervalStart()) && !hoverTime.isAfter(alloc.getIntervalEnd())) {
+                        SessionRecord s = alloc.getOriginalSession();
+                        long activeSec = alloc.getAllocatedActiveSeconds();
+                        long spanSec = java.time.Duration.between(alloc.getIntervalStart(), alloc.getIntervalEnd()).toSeconds();
                         long breakSec = Math.max(0, spanSec - activeSec);
                         double efficiency = spanSec > 0 ? ((double) activeSec / spanSec) * 100.0 : 100.0;
 
@@ -6093,13 +6128,14 @@ public class AppFrame extends JFrame {
                         if (breakSec > 0) {
                             breakStr = String.format("<br>Mid-Session Breaks: %d min (Efficiency: %.1f%%)", breakSec / 60, efficiency);
                         }
+                        String estStr = alloc.isEstimated() ? "<br><i>Estimated cross-boundary allocation</i>" : "";
 
                         return "<html><b>Subject:</b> " + s.getSubject() +
                                "<br><b>Activity:</b> " + s.getDescription() +
-                               "<br><b>Time:</b> " + s.getStartTime().toLocalTime().format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")) + 
-                               " - " + s.getEndTime().toLocalTime().format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")) +
-                               "<br><b>Active Duration:</b> " + activeStr +
-                               breakStr + "</html>";
+                               "<br><b>Slice:</b> " + alloc.getIntervalStart().toLocalTime().format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")) + 
+                               " - " + alloc.getIntervalEnd().toLocalTime().format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")) +
+                               "<br><b>Allocated Active:</b> " + activeStr +
+                               breakStr + estStr + "</html>";
                     }
                 }
 
@@ -6129,39 +6165,32 @@ public class AppFrame extends JFrame {
             g2.setColor(colors.border);
             g2.fillRoundRect(paddingLeft, barY, chartW, barH, 6, 6);
 
-            if (sessions.isEmpty()) {
+            if (allocations.isEmpty()) {
                 g2.setColor(colors.text);
                 g2.setFont(new Font("SansSerif", Font.PLAIN, 12));
                 FontMetrics fm = g2.getFontMetrics();
-                String msg = isAverageMode ? "No study sessions logged in this period." : "No study sessions logged on this day.";
+                String msg = isAverageMode ? "No study sessions logged in this period." : "No study sessions logged on this study day.";
                 g2.drawString(msg, (w - fm.stringWidth(msg)) / 2, barY + barH / 2 + 5);
                 g2.dispose();
                 return;
             }
 
-            if (isAverageMode) {
-                // 1. Draw Density Heatmap
-                int[] minuteCounts = new int[1440];
-                java.util.Map<Integer, java.util.Set<LocalDate>> activeDatesPerMinute = new java.util.HashMap<>();
-                for (int m = 0; m < 1440; m++) {
-                    activeDatesPerMinute.put(m, new java.util.HashSet<>());
-                }
-                for (SessionRecord s : sessions) {
-                    LocalDate date = s.getStartTime().toLocalDate();
-                    int startMin = s.getStartTime().toLocalTime().toSecondOfDay() / 60;
-                    int endMin = s.getEndTime().toLocalTime().toSecondOfDay() / 60;
+            int boundaryMin = StudyDayService.toMinutes(boundary);
 
-                    if (endMin < startMin) { // Spans midnight
-                        for (int m = startMin; m < 1440; m++) {
-                            activeDatesPerMinute.get(m).add(date);
-                        }
-                        for (int m = 0; m <= endMin; m++) {
-                            activeDatesPerMinute.get(m).add(date);
-                        }
-                    } else {
-                        for (int m = startMin; m <= endMin; m++) {
-                            activeDatesPerMinute.get(m).add(date);
-                        }
+            if (isAverageMode) {
+                // 1. Draw Density Heatmap relative to boundary
+                int[] minuteCounts = new int[1440];
+                java.util.List<java.util.Set<LocalDate>> activeDatesPerMinute = new ArrayList<>(1440);
+                for (int m = 0; m < 1440; m++) {
+                    activeDatesPerMinute.add(new java.util.HashSet<>());
+                }
+                for (SessionAllocation alloc : allocations) {
+                    LocalDate date = alloc.getStudyDate();
+                    LocalDateTime dayStart = StudyDayService.getDayStart(date, boundary);
+                    int startOffset = (int) Math.max(0, java.time.Duration.between(dayStart, alloc.getIntervalStart()).toMinutes());
+                    int endOffset = (int) Math.min(1439, java.time.Duration.between(dayStart, alloc.getIntervalEnd()).toMinutes());
+                    for (int m = startOffset; m <= endOffset; m++) {
+                        activeDatesPerMinute.get(m).add(date);
                     }
                 }
                 for (int m = 0; m < 1440; m++) {
@@ -6172,11 +6201,11 @@ public class AppFrame extends JFrame {
                 java.awt.Color accent = colors.accent;
                 for (int x = paddingLeft; x < w - paddingRight; x++) {
                     double ratio = (double) (x - paddingLeft) / chartW;
-                    int minuteOfDay = (int) (ratio * 1440);
-                    if (minuteOfDay < 0) minuteOfDay = 0;
-                    if (minuteOfDay >= 1440) minuteOfDay = 1439;
+                    int offsetMin = (int) (ratio * 1440);
+                    if (offsetMin < 0) offsetMin = 0;
+                    if (offsetMin >= 1440) offsetMin = 1439;
 
-                    int count = minuteCounts[minuteOfDay];
+                    int count = minuteCounts[offsetMin];
                     if (count > 0) {
                         double prob = (double) count / daysInPeriod;
                         int alpha = (int) (prob * 255.0);
@@ -6188,37 +6217,36 @@ public class AppFrame extends JFrame {
                 }
                 g2.setClip(null);
 
-                // 2. Draw Ticks for full 24-hour day
+                // 2. Draw Ticks starting at study-day boundary (every 3 hours)
                 g2.setFont(new Font("SansSerif", Font.PLAIN, 10));
                 g2.setColor(colors.text);
                 FontMetrics fm = g2.getFontMetrics();
 
-                for (int hTick = 3; hTick <= 21; hTick += 3) {
-                    double ratio = (double) hTick / 24.0;
+                for (int offsetHour = 0; offsetHour <= 24; offsetHour += 3) {
+                    double ratio = (double) offsetHour / 24.0;
                     int tickX = paddingLeft + (int) (ratio * chartW);
 
                     g2.setColor(colors.border);
                     g2.drawLine(tickX, barY + barH, tickX, barY + barH + 4);
 
+                    int actualMin = (boundaryMin + offsetHour * 60) % 1440;
                     g2.setColor(colors.text);
-                    String tickLabel = String.format("%02d:00", hTick);
+                    String tickLabel = String.format("%02d:%02d", actualMin / 60, actualMin % 60);
                     int lblW = fm.stringWidth(tickLabel);
-                    g2.drawString(tickLabel, tickX - lblW / 2, barY + barH + 16);
+                    int lblX = Math.max(2, Math.min(w - lblW - 2, tickX - lblW / 2));
+                    g2.drawString(tickLabel, lblX, barY + barH + 16);
                 }
             } else {
-                LocalDateTime firstStart = sessions.get(0).getStartTime();
-                LocalDateTime lastEnd = sessions.get(sessions.size() - 1).getEndTime();
-                
-                LocalDateTime timelineStart = firstStart.minusMinutes(30);
-                LocalDateTime timelineEnd = lastEnd.plusMinutes(30);
+                LocalDateTime timelineStart = StudyDayService.getDayStart(targetDate, boundary);
+                LocalDateTime timelineEnd = StudyDayService.getDayEnd(targetDate, boundary);
 
                 long totalTimelineSec = java.time.Duration.between(timelineStart, timelineEnd).toSeconds();
                 if (totalTimelineSec <= 0) totalTimelineSec = 1;
 
                 g2.setClip(new java.awt.geom.RoundRectangle2D.Float(paddingLeft, barY, chartW, barH, 6, 6));
-                for (SessionRecord s : sessions) {
-                    long offsetStartSec = java.time.Duration.between(timelineStart, s.getStartTime()).toSeconds();
-                    long sessionSpanSec = java.time.Duration.between(s.getStartTime(), s.getEndTime()).toSeconds();
+                for (SessionAllocation alloc : allocations) {
+                    long offsetStartSec = java.time.Duration.between(timelineStart, alloc.getIntervalStart()).toSeconds();
+                    long sessionSpanSec = java.time.Duration.between(alloc.getIntervalStart(), alloc.getIntervalEnd()).toSeconds();
 
                     int x = paddingLeft + (int) (((double) offsetStartSec / totalTimelineSec) * chartW);
                     int sessionW = (int) (((double) sessionSpanSec / totalTimelineSec) * chartW);
@@ -6227,7 +6255,7 @@ public class AppFrame extends JFrame {
                     g2.setColor(colors.accent);
                     g2.fillRoundRect(x, barY, sessionW, barH, 4, 4);
 
-                    long activeSec = s.getDurationSeconds();
+                    long activeSec = alloc.getAllocatedActiveSeconds();
                     long midSessionBreakSec = Math.max(0, sessionSpanSec - activeSec);
                     if (midSessionBreakSec > 0 && sessionW > 10) {
                         double ratio = (double) midSessionBreakSec / sessionSpanSec;
@@ -6243,25 +6271,19 @@ public class AppFrame extends JFrame {
                 g2.setFont(new Font("SansSerif", Font.PLAIN, 10));
                 FontMetrics fm = g2.getFontMetrics();
 
-                long hoursSpan = totalTimelineSec / 3600;
-                int tickIntervalHours = hoursSpan > 12 ? 3 : (hoursSpan > 6 ? 2 : 1);
-
-                LocalDateTime tickTime = timelineStart.truncatedTo(java.time.temporal.ChronoUnit.HOURS).plusHours(1);
-                while (tickTime.isBefore(timelineEnd)) {
+                for (int offsetHour = 0; offsetHour <= 24; offsetHour += 3) {
+                    LocalDateTime tickTime = timelineStart.plusHours(offsetHour);
                     long offsetSec = java.time.Duration.between(timelineStart, tickTime).toSeconds();
                     int tickX = paddingLeft + (int) (((double) offsetSec / totalTimelineSec) * chartW);
 
-                    if (tickX >= paddingLeft && tickX <= w - paddingRight) {
-                        g2.setColor(colors.border);
-                        g2.drawLine(tickX, barY + barH, tickX, barY + barH + 4);
+                    g2.setColor(colors.border);
+                    g2.drawLine(tickX, barY + barH, tickX, barY + barH + 4);
 
-                        g2.setColor(colors.text);
-                        String timeLabel = tickTime.toLocalTime().format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"));
-                        int lblX = tickX - fm.stringWidth(timeLabel) / 2;
-                        int lblY = barY + barH + 16;
-                        g2.drawString(timeLabel, lblX, lblY);
-                    }
-                    tickTime = tickTime.plusHours(tickIntervalHours);
+                    g2.setColor(colors.text);
+                    String timeLabel = tickTime.toLocalTime().format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"));
+                    int lblW = fm.stringWidth(timeLabel);
+                    int lblX = Math.max(2, Math.min(w - lblW - 2, tickX - lblW / 2));
+                    g2.drawString(timeLabel, lblX, barY + barH + 16);
                 }
             }
             g2.dispose();

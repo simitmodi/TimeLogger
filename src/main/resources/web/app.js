@@ -7,6 +7,263 @@
   let resumedSession = null;
   let dailyGoalMinutes = 120;
   let currentTheme = 'LIGHT';
+  let studyDayPrefs = {
+    studyDayMode: 'CALENDAR',
+    bedtime: '03:00',
+    wakeTime: '11:00',
+    recommendedBoundary: '07:00',
+    customBoundary: '07:00',
+    effectiveBoundary: '00:00',
+    effectiveBoundaryMinutes: 0,
+    onboardingCompleted: true
+  };
+  let lastObservedStudyDate = null;
+
+  // --- Shared Study Day Engine (mirrors Java StudyDayService) ---
+  function pad2(n) { return String(n).padStart(2, '0'); }
+
+  function formatLocalDateYmd(d) {
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  }
+
+  function parseYmdToLocalDate(ymd) {
+    const parts = ymd.split('-').map(Number);
+    return new Date(parts[0], parts[1] - 1, parts[2], 0, 0, 0, 0);
+  }
+
+  function addDaysToYmd(ymd, delta) {
+    const d = parseYmdToLocalDate(ymd);
+    d.setDate(d.getDate() + delta);
+    return formatLocalDateYmd(d);
+  }
+
+  function parseLocalDateTime(str) {
+    if (!str) return null;
+    if (str instanceof Date) return str;
+    // If string has no timezone offset/Z, parse components directly as local wall time
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?(\.\d+)?$/.test(str)) {
+      const [datePart, timePart] = str.split('T');
+      const [y, m, day] = datePart.split('-').map(Number);
+      const tParts = timePart.split(':');
+      const hr = Number(tParts[0] || 0);
+      const min = Number(tParts[1] || 0);
+      const sec = Math.floor(Number(tParts[2] || 0));
+      return new Date(y, m - 1, day, hr, min, sec, 0);
+    }
+    return new Date(str);
+  }
+
+  function sdTimeToMinutes(hhmm) {
+    if (!hhmm || !/^\d{2}:\d{2}$/.test(hhmm)) return 0;
+    const [h, m] = hhmm.split(':').map(Number);
+    return h * 60 + m;
+  }
+
+  function sdMinutesToTime(mins) {
+    const norm = ((mins % 1440) + 1440) % 1440;
+    return `${pad2(Math.floor(norm / 60))}:${pad2(norm % 60)}`;
+  }
+
+  function sdFormatAmPm(hhmm) {
+    const mins = sdTimeToMinutes(hhmm);
+    const h24 = Math.floor(mins / 60);
+    const m = mins % 60;
+    const ampm = h24 >= 12 ? 'PM' : 'AM';
+    let h12 = h24 % 12;
+    if (h12 === 0) h12 = 12;
+    return `${pad2(h12)}:${pad2(m)} ${ampm}`;
+  }
+
+  function sdRecommendBoundary(bedtime, wakeTime) {
+    const bedMin = sdTimeToMinutes(bedtime);
+    const wakeMin = sdTimeToMinutes(wakeTime);
+    if (bedMin === wakeMin) return null;
+    const sleepDuration = (wakeMin - bedMin + 1440) % 1440;
+    const boundaryMin = (bedMin + Math.floor(sleepDuration / 2)) % 1440;
+    return sdMinutesToTime(boundaryMin);
+  }
+
+  function getStudyDateStr(dateObj, boundaryMinutes) {
+    const bMin = boundaryMinutes != null ? boundaryMinutes : (studyDayPrefs.effectiveBoundaryMinutes || 0);
+    const shifted = new Date(dateObj.getTime() - bMin * 60000);
+    return formatLocalDateYmd(shifted);
+  }
+
+  function getCurrentStudyDateStr() {
+    return getStudyDateStr(new Date(), studyDayPrefs.effectiveBoundaryMinutes || 0);
+  }
+
+  function getStudyDayStartDate(studyDateYmd, boundaryMinutes) {
+    const d = parseYmdToLocalDate(studyDateYmd);
+    const bMin = boundaryMinutes != null ? boundaryMinutes : (studyDayPrefs.effectiveBoundaryMinutes || 0);
+    d.setMinutes(bMin);
+    return d;
+  }
+
+  function getStudyDayEndDate(studyDateYmd, boundaryMinutes) {
+    return getStudyDayStartDate(addDaysToYmd(studyDateYmd, 1), boundaryMinutes);
+  }
+
+  function distributeProportionallyJS(totalSec, slices, totalWallMs) {
+    const n = slices.length;
+    const allocated = new Array(n).fill(0);
+    if (totalSec <= 0 || totalWallMs <= 0 || n === 0) return allocated;
+    const remainders = new Array(n).fill(0);
+    let sumFloors = 0;
+    for (let i = 0; i < n; i++) {
+      const exact = (totalSec * slices[i].wallMs) / totalWallMs;
+      const floorVal = Math.floor(exact);
+      allocated[i] = floorVal;
+      remainders[i] = exact - floorVal;
+      sumFloors += floorVal;
+    }
+    const left = totalSec - sumFloors;
+    if (left > 0) {
+      const indices = slices.map((_, i) => i);
+      indices.sort((a, b) => {
+        if (remainders[b] !== remainders[a]) return remainders[b] - remainders[a];
+        return a - b;
+      });
+      for (let k = 0; k < left && k < indices.length; k++) {
+        allocated[indices[k]]++;
+      }
+    }
+    return allocated;
+  }
+
+  function allocateSessionJS(session, boundaryMinutes) {
+    if (!session || !session.startTime) return [];
+    const bMin = boundaryMinutes != null ? boundaryMinutes : (studyDayPrefs.effectiveBoundaryMinutes || 0);
+    const start = parseLocalDateTime(session.startTime);
+    const end = parseLocalDateTime(session.endTime);
+    const activeSeconds = Math.max(0, Math.round(session.durationSeconds || 0));
+    const questions = Math.max(0, session.questionsSolved || 0);
+
+    if (!end || end.getTime() <= start.getTime()) {
+      const sd = getStudyDateStr(start, bMin);
+      return [{
+        originalSession: session,
+        studyDate: sd,
+        intervalStart: start,
+        intervalEnd: end || start,
+        allocatedActiveSeconds: activeSeconds,
+        allocatedBreakSeconds: 0,
+        attributedQuestionsSolved: questions,
+        attributesDiscreteMetrics: true,
+        estimated: activeSeconds > 0 && (!end || end.getTime() < start.getTime())
+      }];
+    }
+
+    const firstDate = getStudyDateStr(start, bMin);
+    const lastDate = getStudyDateStr(new Date(end.getTime() - 1), bMin);
+
+    if (firstDate === lastDate) {
+      const wallSec = Math.max(0, Math.floor((end.getTime() - start.getTime()) / 1000));
+      return [{
+        originalSession: session,
+        studyDate: firstDate,
+        intervalStart: start,
+        intervalEnd: end,
+        allocatedActiveSeconds: activeSeconds,
+        allocatedBreakSeconds: Math.max(0, wallSec - activeSeconds),
+        attributedQuestionsSolved: questions,
+        attributesDiscreteMetrics: true,
+        estimated: false
+      }];
+    }
+
+    const slices = [];
+    let cursor = firstDate;
+    while (cursor <= lastDate) {
+      const dayStart = getStudyDayStartDate(cursor, bMin);
+      const dayEnd = getStudyDayEndDate(cursor, bMin);
+      const sliceStart = start > dayStart ? start : dayStart;
+      const sliceEnd = end < dayEnd ? end : dayEnd;
+      const wallMs = sliceEnd.getTime() - sliceStart.getTime();
+      if (wallMs > 0) {
+        slices.push({ studyDate: cursor, start: sliceStart, end: sliceEnd, wallMs });
+      }
+      cursor = addDaysToYmd(cursor, 1);
+    }
+
+    if (slices.length === 0) {
+      return [{
+        originalSession: session,
+        studyDate: firstDate,
+        intervalStart: start,
+        intervalEnd: end,
+        allocatedActiveSeconds: activeSeconds,
+        allocatedBreakSeconds: 0,
+        attributedQuestionsSolved: questions,
+        attributesDiscreteMetrics: true,
+        estimated: true
+      }];
+    }
+
+    const totalWallMs = slices.reduce((acc, sl) => acc + sl.wallMs, 0);
+    const totalWallSec = Math.max(0, Math.floor(totalWallMs / 1000));
+    const totalBreakSec = Math.max(0, totalWallSec - activeSeconds);
+
+    const allocActive = distributeProportionallyJS(activeSeconds, slices, totalWallMs);
+    const allocBreak = distributeProportionallyJS(totalBreakSec, slices, totalWallMs);
+
+    return slices.map((sl, idx) => {
+      const isFinal = (idx === slices.length - 1);
+      return {
+        originalSession: session,
+        studyDate: sl.studyDate,
+        intervalStart: sl.start,
+        intervalEnd: sl.end,
+        allocatedActiveSeconds: allocActive[idx],
+        allocatedBreakSeconds: allocBreak[idx],
+        attributedQuestionsSolved: isFinal ? questions : 0,
+        attributesDiscreteMetrics: isFinal,
+        estimated: true
+      };
+    });
+  }
+
+  function resolveStudyDayRangeJS(period) {
+    const today = getCurrentStudyDateStr();
+    const todayDate = parseYmdToLocalDate(today);
+    switch (period) {
+      case "Today": return { allTime: false, start: today, end: today };
+      case "Yesterday": {
+        const yest = addDaysToYmd(today, -1);
+        return { allTime: false, start: yest, end: yest };
+      }
+      case "This Week": {
+        const dow = todayDate.getDay();
+        const diff = (dow === 0 ? -6 : 1) - dow;
+        return { allTime: false, start: addDaysToYmd(today, diff), end: today };
+      }
+      case "Last 7 Days":
+        return { allTime: false, start: addDaysToYmd(today, -6), end: today };
+      case "This Month": {
+        const first = `${todayDate.getFullYear()}-${pad2(todayDate.getMonth() + 1)}-01`;
+        return { allTime: false, start: first, end: today };
+      }
+      case "Last 30 Days":
+        return { allTime: false, start: addDaysToYmd(today, -29), end: today };
+      case "All Time":
+      default:
+        return { allTime: true, start: null, end: null };
+    }
+  }
+
+  function allocateSessionsForPeriodJS(sessionList, period) {
+    const range = resolveStudyDayRangeJS(period);
+    const bMin = studyDayPrefs.effectiveBoundaryMinutes || 0;
+    const out = [];
+    (sessionList || []).forEach(s => {
+      allocateSessionJS(s, bMin).forEach(alloc => {
+        if (range.allTime || (alloc.studyDate >= range.start && alloc.studyDate <= range.end)) {
+          out.push(alloc);
+        }
+      });
+    });
+    return out;
+  }
 
   // Stopwatch state
   let swRunning = false;
@@ -195,6 +452,7 @@
       document.getElementById('chkNotifications').checked = settData.notificationsEnabled;
       document.getElementById('chkBreakReminders').checked = settData.breakRemindersEnabled;
       document.getElementById('chkRememberBrowser').checked = (settData.preferredLaunchMode === 'BROWSER');
+      applyStudyDaySettingsFromServer(settData);
 
       populateSubjectDropdowns();
       renderSubjectsList();
@@ -202,6 +460,27 @@
       updateGoalWidget();
       updateTargetCountdown();
       setInterval(updateTargetCountdown, 1000);
+
+      lastObservedStudyDate = getCurrentStudyDateStr();
+      setInterval(() => {
+        const curSd = getCurrentStudyDateStr();
+        if (lastObservedStudyDate && curSd !== lastObservedStudyDate) {
+          lastObservedStudyDate = curSd;
+          updateGoalWidget();
+          renderLogs();
+          if (document.getElementById('tab-analysis').classList.contains('active')) renderAnalysis();
+        }
+      }, 15000);
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) {
+          updateGoalWidget();
+          renderLogs();
+          if (document.getElementById('tab-analysis').classList.contains('active')) renderAnalysis();
+        }
+      });
+
+      initStudyDayPreferencesUI();
+      maybeShowStudyDayOnboarding(settData);
 
       // Check Active Session Recovery
       const actData = await actRes.json();
@@ -1126,9 +1405,21 @@
         if (!text.includes(search)) return false;
       }
       if (date !== 'All') {
-        const sDate = s.startTime.substring(0, 10);
-        const today = new Date().toISOString().substring(0, 10);
-        if (date === 'Today' && sDate !== today) return false;
+        const todaySd = getCurrentStudyDateStr();
+        const allocs = allocateSessionJS(s, studyDayPrefs.effectiveBoundaryMinutes || 0);
+        if (date === 'Today' && !allocs.some(a => a.studyDate === todaySd)) return false;
+        if (date === 'Yesterday') {
+          const yestSd = addDaysToYmd(todaySd, -1);
+          if (!allocs.some(a => a.studyDate === yestSd)) return false;
+        }
+        if (date === 'Week') {
+          const weekRange = resolveStudyDayRangeJS('This Week');
+          if (!allocs.some(a => a.studyDate >= weekRange.start && a.studyDate <= weekRange.end)) return false;
+        }
+        if (date === 'Month') {
+          const monthRange = resolveStudyDayRangeJS('This Month');
+          if (!allocs.some(a => a.studyDate >= monthRange.start && a.studyDate <= monthRange.end)) return false;
+        }
       }
       return true;
     });
@@ -1142,10 +1433,15 @@
       const startFmt = s.startTime.replace('T', ' ').substring(0, 19);
       const endFmt = s.endTime.replace('T', ' ').substring(0, 19);
       const durFmt = formatDuration(s.durationSeconds);
-      const dateOnly = s.startTime.substring(0, 10);
+      const calDateOnly = s.startTime.substring(0, 10);
+      const startDt = parseLocalDateTime(s.startTime);
+      const studyDateOnly = startDt ? getStudyDateStr(startDt, studyDayPrefs.effectiveBoundaryMinutes || 0) : calDateOnly;
+      const dateDisplay = studyDateOnly !== calDateOnly
+        ? `${calDateOnly} <span class="badge-web" title="Assigned to logical study day ${studyDateOnly}">Study: ${studyDateOnly}</span>`
+        : calDateOnly;
 
       tr.innerHTML = `
-        <td>${dateOnly}</td>
+        <td>${dateDisplay}</td>
         <td><span class="badge-web">${s.type}</span></td>
         <td><b>${s.subject}</b></td>
         <td>${s.description || '-'}</td>
@@ -1191,15 +1487,11 @@
 
   // --- Goal Widget ---
   function updateGoalWidget() {
-    const today = new Date().toISOString().substring(0, 10);
-    const todaySessions = sessions.filter(s => s.startTime.startsWith(today));
-    let todaySec = todaySessions.reduce((acc, s) => acc + s.durationSeconds, 0);
-
-    if (swStarted && swRunning) todaySec += swElapsedSec;
-    if (timerStarted && timerRunning) todaySec += (timerTotalSec - timerRemainingSec);
+    const todayAllocs = allocateSessionsForPeriodJS(getSessionsForAnalysis(), 'Today');
+    const todaySec = todayAllocs.reduce((acc, a) => acc + a.allocatedActiveSeconds, 0);
 
     const todayMin = Math.floor(todaySec / 60);
-    const pct = Math.min(100, Math.round((todayMin / dailyGoalMinutes) * 100));
+    const pct = dailyGoalMinutes > 0 ? Math.min(100, Math.round((todayMin / dailyGoalMinutes) * 100)) : 0;
 
     goalText.textContent = `Today: ${todayMin} / ${dailyGoalMinutes} min (${pct}%)`;
     goalProgressFill.style.width = pct + '%';
@@ -1259,109 +1551,66 @@
   }
 
   function getFilteredSessionsForPeriod(period) {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-
-    const all = getSessionsForAnalysis();
-    return all.filter(s => {
-      if (!s.startTime) return false;
-      const sDate = new Date(s.startTime);
-      sDate.setHours(0, 0, 0, 0);
-
-      switch (period) {
-        case "Today":
-          return sDate.getTime() === today.getTime();
-        case "Yesterday": {
-          const yest = new Date(today);
-          yest.setDate(today.getDate() - 1);
-          return sDate.getTime() === yest.getTime();
-        }
-        case "This Week": {
-          // Monday of current week
-          const day = today.getDay();
-          const diff = (day === 0 ? -6 : 1) - day;
-          const startOfWeek = new Date(today);
-          startOfWeek.setDate(today.getDate() + diff);
-          return sDate >= startOfWeek && sDate <= today;
-        }
-        case "Last 7 Days": {
-          const past7 = new Date(today);
-          past7.setDate(today.getDate() - 6);
-          return sDate >= past7 && sDate <= today;
-        }
-        case "This Month":
-          return sDate.getFullYear() === today.getFullYear() && sDate.getMonth() === today.getMonth();
-        case "Last 30 Days": {
-          const past30 = new Date(today);
-          past30.setDate(today.getDate() - 29);
-          return sDate >= past30 && sDate <= today;
-        }
-        case "All Time":
-        default:
-          return true;
+    const allocs = allocateSessionsForPeriodJS(getSessionsForAnalysis(), period);
+    const seen = new Set();
+    const out = [];
+    allocs.forEach(a => {
+      if (!seen.has(a.originalSession)) {
+        seen.add(a.originalSession);
+        out.push(a.originalSession);
       }
     });
+    return out;
   }
 
-  function calculateGoalStreakStats(targetDate) {
+  function calculateGoalStreakStats(targetDateOrYmd) {
     const dailyGoalMin = dailyGoalMinutes;
     const secondsPerDay = {};
     const all = getSessionsForAnalysis();
+    const bMin = studyDayPrefs.effectiveBoundaryMinutes || 0;
 
     all.forEach(s => {
-      const dStr = s.startTime.substring(0, 10);
-      secondsPerDay[dStr] = (secondsPerDay[dStr] || 0) + s.durationSeconds;
+      allocateSessionJS(s, bMin).forEach(alloc => {
+        secondsPerDay[alloc.studyDate] = (secondsPerDay[alloc.studyDate] || 0) + alloc.allocatedActiveSeconds;
+      });
     });
 
-    const targetDateStr = targetDate.toISOString().substring(0, 10);
+    const targetDateStr = (typeof targetDateOrYmd === 'string')
+      ? targetDateOrYmd
+      : formatLocalDateYmd(targetDateOrYmd);
     const todayMin = Math.floor((secondsPerDay[targetDateStr] || 0) / 60);
     const todayGoalMet = todayMin >= dailyGoalMin;
 
-    const metGoal = (d) => {
-      const dStr = d.toISOString().substring(0, 10);
-      return Math.floor((secondsPerDay[dStr] || 0) / 60) >= dailyGoalMin;
-    };
+    const metGoal = (ymd) => Math.floor((secondsPerDay[ymd] || 0) / 60) >= dailyGoalMin;
 
     let currentStreak = 0;
-    const cur = new Date(targetDate);
-    cur.setHours(0, 0, 0, 0);
-
-    if (metGoal(cur)) {
-      let d = new Date(cur);
-      while (metGoal(d)) {
+    if (metGoal(targetDateStr)) {
+      let dStr = targetDateStr;
+      while (metGoal(dStr)) {
         currentStreak++;
-        d.setDate(d.getDate() - 1);
+        dStr = addDaysToYmd(dStr, -1);
       }
     } else {
-      let d = new Date(cur);
-      d.setDate(d.getDate() - 1);
-      if (metGoal(d)) {
-        while (metGoal(d)) {
-          currentStreak++;
-          d.setDate(d.getDate() - 1);
-        }
+      let dStr = addDaysToYmd(targetDateStr, -1);
+      while (metGoal(dStr)) {
+        currentStreak++;
+        dStr = addDaysToYmd(dStr, -1);
       }
     }
 
     let maxStreak = 0;
-    if (sessions.length > 0) {
-      let earliestDate = new Date(targetDate);
-      sessions.forEach(s => {
-        const d = new Date(s.startTime);
-        if (d < earliestDate) earliestDate = d;
-      });
-      earliestDate.setHours(0, 0, 0, 0);
-
+    const allDates = Object.keys(secondsPerDay).sort();
+    if (allDates.length > 0) {
+      let dStr = allDates[0];
       let running = 0;
-      let d = new Date(earliestDate);
-      while (d <= cur) {
-        if (metGoal(d)) {
+      while (dStr <= targetDateStr) {
+        if (metGoal(dStr)) {
           running++;
           if (running > maxStreak) maxStreak = running;
         } else {
           running = 0;
         }
-        d.setDate(d.getDate() + 1);
+        dStr = addDaysToYmd(dStr, 1);
       }
     }
 
@@ -1376,15 +1625,24 @@
 
   function renderAnalysis() {
     const period = analysisPeriodSelect ? analysisPeriodSelect.value : "Today";
-    const filteredSessions = getFilteredSessionsForPeriod(period);
+    const allSessions = getSessionsForAnalysis();
+    const filteredAllocations = allocateSessionsForPeriodJS(allSessions, period);
+    const filteredSessions = [];
+    const seenOrig = new Set();
+    filteredAllocations.forEach(a => {
+      if (!seenOrig.has(a.originalSession)) {
+        seenOrig.add(a.originalSession);
+        filteredSessions.push(a.originalSession);
+      }
+    });
 
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const todayStr = getCurrentStudyDateStr();
+    const today = parseYmdToLocalDate(todayStr);
     const isSingleDay = (period === "Today" || period === "Yesterday");
-    const singleDayTargetDate = (period === "Yesterday") ? new Date(today.getTime() - 86400000) : today;
+    const singleDayTargetStr = (period === "Yesterday") ? addDaysToYmd(todayStr, -1) : todayStr;
 
     // 1. Goal & Streak Card
-    const goalStats = calculateGoalStreakStats(singleDayTargetDate);
+    const goalStats = calculateGoalStreakStats(singleDayTargetStr);
     const goalProgEl = document.getElementById('analysisGoalProgress');
     const goalFillEl = document.getElementById('analysisGoalFill');
     const streakEl = document.getElementById('analysisStreakLabel');
@@ -1409,16 +1667,13 @@
       } else if (period === "Last 30 Days") {
         daysInPeriod = 30;
       } else if (period === "All Time") {
-        if (sessions.length > 0) {
-          let earliest = new Date(today);
-          sessions.forEach(s => {
-            const d = new Date(s.startTime);
-            if (d < earliest) earliest = d;
-          });
+        if (filteredAllocations.length > 0) {
+          let earliestStr = filteredAllocations.map(a => a.studyDate).sort()[0];
+          const earliest = parseYmdToLocalDate(earliestStr);
           daysInPeriod = Math.max(1, Math.round((today - earliest) / (1000 * 60 * 60 * 24)) + 1);
         }
       }
-      const totalFilteredSec = filteredSessions.reduce((acc, s) => acc + s.durationSeconds, 0);
+      const totalFilteredSec = filteredAllocations.reduce((acc, a) => acc + a.allocatedActiveSeconds, 0);
       const avgMinutes = totalFilteredSec / (daysInPeriod * 60.0);
       const pct = goalStats.dailyGoalMinutes > 0 ? Math.round((avgMinutes * 100.0) / goalStats.dailyGoalMinutes) : 0;
       if (goalProgEl) goalProgEl.textContent = `Average: ${avgMinutes.toFixed(1)} / ${goalStats.dailyGoalMinutes} mins (${pct}%)`;
@@ -1434,8 +1689,8 @@
 
     // 2. Total Sessions Card (filtered by analysisSessionTypeFilter)
     const typeFilter = analysisSessionTypeFilter ? analysisSessionTypeFilter.value : "All";
-    const cardSessions = filteredSessions.filter(s => {
-      const desc = s.description || "";
+    const cardAllocs = filteredAllocations.filter(alloc => {
+      const desc = alloc.originalSession.description || "";
       if (typeFilter === "All") return true;
       if (typeFilter === "Questions") return desc.startsWith("Questions: ");
       if (typeFilter === "Revision") return desc.startsWith("Revision: ");
@@ -1447,15 +1702,17 @@
       return true;
     });
 
-    const cardSessionsCount = cardSessions.length;
-    const cardSeconds = cardSessions.reduce((acc, s) => acc + s.durationSeconds, 0);
+    let cardSessionsCount = cardAllocs.filter(a => a.attributesDiscreteMetrics).length;
+    if (cardSessionsCount === 0 && cardAllocs.length > 0) {
+      cardSessionsCount = new Set(cardAllocs.map(a => a.originalSession)).size;
+    }
+    const cardSeconds = cardAllocs.reduce((acc, a) => acc + a.allocatedActiveSeconds, 0);
     let cardSpanSeconds = 0;
-    cardSessions.forEach(s => {
-      if (s.startTime && s.endTime) {
-        const span = Math.max(0, (new Date(s.endTime) - new Date(s.startTime)) / 1000);
-        cardSpanSeconds += span;
+    cardAllocs.forEach(a => {
+      if (a.intervalStart && a.intervalEnd) {
+        cardSpanSeconds += Math.max(0, (a.intervalEnd.getTime() - a.intervalStart.getTime()) / 1000);
       } else {
-        cardSpanSeconds += s.durationSeconds;
+        cardSpanSeconds += a.allocatedActiveSeconds;
       }
     });
     const cardEfficiency = cardSpanSeconds > 0 ? ((cardSeconds / cardSpanSeconds) * 100.0) : 100.0;
@@ -1465,19 +1722,19 @@
     document.getElementById('analysisStudyEfficiency').textContent = `Study Efficiency: ${cardEfficiency.toFixed(1)}%`;
 
     // 3. Total Duration Card (Overall filtered)
-    const overallSeconds = filteredSessions.reduce((acc, s) => acc + s.durationSeconds, 0);
+    const overallSeconds = filteredAllocations.reduce((acc, a) => acc + a.allocatedActiveSeconds, 0);
     document.getElementById('analysisTotalDuration').textContent = formatDuration(overallSeconds);
 
-    const uniqueActiveDays = new Set(filteredSessions.map(s => s.startTime.substring(0, 10))).size;
+    const uniqueActiveDays = new Set(filteredAllocations.filter(a => a.allocatedActiveSeconds > 0).map(a => a.studyDate)).size;
     const activeDayAvgSec = uniqueActiveDays > 0 ? Math.round(overallSeconds / uniqueActiveDays) : 0;
     document.getElementById('analysisActiveDayAvg').textContent = "Active Day Avg: " + formatDuration(activeDayAvgSec);
 
     let totalSpanSec = 0;
-    filteredSessions.forEach(s => {
-      if (s.startTime && s.endTime) {
-        totalSpanSec += Math.max(0, (new Date(s.endTime) - new Date(s.startTime)) / 1000);
+    filteredAllocations.forEach(a => {
+      if (a.intervalStart && a.intervalEnd) {
+        totalSpanSec += Math.max(0, (a.intervalEnd.getTime() - a.intervalStart.getTime()) / 1000);
       } else {
-        totalSpanSec += s.durationSeconds;
+        totalSpanSec += a.allocatedActiveSeconds;
       }
     });
     const midSessionBreaks = Math.max(0, totalSpanSec - overallSeconds);
@@ -1485,8 +1742,9 @@
 
     // Most active subject in current filter
     const subFilteredMap = {};
-    filteredSessions.forEach(s => {
-      subFilteredMap[s.subject] = (subFilteredMap[s.subject] || 0) + s.durationSeconds;
+    filteredAllocations.forEach(a => {
+      const sub = a.originalSession.subject;
+      subFilteredMap[sub] = (subFilteredMap[sub] || 0) + a.allocatedActiveSeconds;
     });
     let mostActiveName = "None";
     let mostActiveSec = 0;
@@ -1506,12 +1764,12 @@
     const dailyDeductedXp = {};
     const dailyNetXp = {};
 
-    filteredSessions.forEach(s => {
-      const dStr = s.startTime.substring(0, 10);
-      const active = s.durationSeconds;
+    filteredAllocations.forEach(a => {
+      const dStr = a.studyDate;
+      const active = a.allocatedActiveSeconds;
       let span = active;
-      if (s.startTime && s.endTime) {
-        span = Math.max(0, (new Date(s.endTime) - new Date(s.startTime)) / 1000);
+      if (a.intervalStart && a.intervalEnd) {
+        span = Math.max(0, (a.intervalEnd.getTime() - a.intervalStart.getTime()) / 1000);
       }
       const brk = Math.max(0, span - active);
 
@@ -1570,7 +1828,10 @@
         <td><b>${dailyNetXp[dStr] >= 0 ? "+" : ""}${dailyNetXp[dStr]}</b></td>
       `;
       tr.addEventListener('dblclick', () => {
-        const matches = sessions.filter(s => s.startTime.substring(0, 10) === dStr);
+        const bMin = studyDayPrefs.effectiveBoundaryMinutes || 0;
+        const matches = allSessions.filter(s =>
+          allocateSessionJS(s, bMin).some(a => a.studyDate === dStr)
+        );
         showSessionsDrilldown(`Sessions for ${displayDate}`, matches);
       });
       dailyXpBody.appendChild(tr);
@@ -1910,7 +2171,7 @@
       }
     }
 
-    drawAnalysisCharts(filteredSessions, period);
+    drawAnalysisCharts(filteredAllocations, period);
   }
 
   function showSessionsDrilldown(title, matchingSessions) {
@@ -2430,13 +2691,13 @@
   }
 
   // --- Analysis Visual Charts (Day of Week, Daily Timeline & Activity Pie) ---
-  function drawAnalysisCharts(filteredSessions, period) {
-    drawDayOfWeekChart(filteredSessions);
-    drawDailyTimelineChart(filteredSessions, period);
-    drawActivityPieChart(filteredSessions);
+  function drawAnalysisCharts(filteredAllocations, period) {
+    drawDayOfWeekChart(filteredAllocations);
+    drawDailyTimelineChart(filteredAllocations, period);
+    drawActivityPieChart(filteredAllocations);
   }
 
-  function drawActivityPieChart(sess) {
+  function drawActivityPieChart(allocs) {
     const canvas = document.getElementById('activityPieChart');
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -2449,7 +2710,8 @@
 
     const byAct = {};
     let total = 0;
-    sess.forEach(s => {
+    allocs.forEach(a => {
+      const s = a.originalSession || a;
       const d = s.description || '';
       let cat = 'General / Other';
       if (d.startsWith('Questions: ')) {
@@ -2461,7 +2723,7 @@
       } else if (d.startsWith('Lecture: ')) cat = 'Lecture';
       else if (d.startsWith('Revision: ')) cat = 'Revision';
       else if (d.startsWith('Test: ')) cat = 'Test';
-      const sec = s.durationSeconds || 0;
+      const sec = a.allocatedActiveSeconds != null ? a.allocatedActiveSeconds : (s.durationSeconds || 0);
       if (sec > 0) {
         byAct[cat] = (byAct[cat] || 0) + sec;
         total += sec;
@@ -2509,7 +2771,7 @@
     });
   }
 
-  function drawDayOfWeekChart(sess) {
+  function drawDayOfWeekChart(allocs) {
     const canvas = document.getElementById('weeklyDayOfWeekChart');
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -2521,12 +2783,12 @@
     const dayLabels = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
     const dayTotals = [0, 0, 0, 0, 0, 0, 0]; // Mon=0, Sun=6
 
-    sess.forEach(s => {
-      if (!s.startTime) return;
-      const d = new Date(s.startTime);
+    allocs.forEach(a => {
+      if (!a.studyDate) return;
+      const d = parseYmdToLocalDate(a.studyDate);
       const jsDay = d.getDay(); // 0 is Sunday, 1 is Monday
       const dayIdx = (jsDay === 0 ? 6 : jsDay - 1);
-      dayTotals[dayIdx] += s.durationSeconds;
+      dayTotals[dayIdx] += a.allocatedActiveSeconds;
     });
 
     let maxSec = Math.max(...dayTotals);
@@ -2618,31 +2880,33 @@
     ctx.lineTo(w - padRight, h - padBottom);
     ctx.stroke();
 
-    // Hour markers (every 4 hours: 0, 4, 8, 12, 16, 20, 24)
+    // Hour markers starting at study-day boundary (every 3 hours)
+    const bMin = studyDayPrefs.effectiveBoundaryMinutes || 0;
     ctx.fillStyle = textColor;
     ctx.font = '10px sans-serif';
     ctx.textAlign = 'center';
 
-    for (let hr = 0; hr <= 24; hr += 4) {
+    for (let hr = 0; hr <= 24; hr += 3) {
       const x = padLeft + (hr / 24.0) * chartW;
-      ctx.fillText(`${hr}:00`, x, h - padBottom + 14);
+      const actualMin = (bMin + hr * 60) % 1440;
+      const lbl = `${pad2(Math.floor(actualMin / 60))}:${pad2(actualMin % 60)}`;
+      ctx.fillText(lbl, x, h - padBottom + 14);
       ctx.beginPath();
       ctx.moveTo(x, h - padBottom);
       ctx.lineTo(x, h - padBottom + 4);
       ctx.stroke();
     }
 
-    // Accumulate study intensity per 15-minute slice across the day (96 slices)
+    // Accumulate study intensity per 15-minute slice relative to study-day boundary (96 slices)
     const slices = new Array(96).fill(0);
-    sess.forEach(s => {
-      if (!s.startTime || !s.endTime) return;
-      const startD = new Date(s.startTime);
-      const endD = new Date(s.endTime);
-      const startMin = startD.getHours() * 60 + startD.getMinutes();
-      let durMin = s.durationSeconds / 60;
-      if (durMin <= 0) durMin = 1;
+    sess.forEach(a => {
+      if (!a.intervalStart || !a.intervalEnd || !a.studyDate) return;
+      const dayStart = getStudyDayStartDate(a.studyDate, bMin);
+      const startOffsetMin = Math.max(0, (a.intervalStart.getTime() - dayStart.getTime()) / 60000);
+      let durMin = (a.allocatedActiveSeconds || 0) / 60;
+      if (durMin <= 0) durMin = Math.max(1, (a.intervalEnd.getTime() - a.intervalStart.getTime()) / 60000);
 
-      const sliceStart = Math.floor(startMin / 15);
+      const sliceStart = Math.floor(startOffsetMin / 15);
       const sliceCount = Math.max(1, Math.ceil(durMin / 15));
 
       for (let i = sliceStart; i < sliceStart + sliceCount && i < 96; i++) {
@@ -2774,7 +3038,7 @@
     // Custom Export controls
     if (btnCustom) {
       btnCustom.addEventListener('click', () => {
-        const today = new Date().toISOString().substring(0, 10);
+        const today = getCurrentStudyDateStr();
         document.getElementById('exportStartDate').value = today;
         document.getElementById('exportEndDate').value = today;
         customExportModal.classList.remove('hidden');
@@ -3776,6 +4040,256 @@
       console.error(e);
       alert('Error saving reminder');
     }
+  }
+
+  function applyStudyDaySettingsFromServer(settData) {
+    if (!settData) return;
+    studyDayPrefs = {
+      studyDayMode: settData.studyDayMode || 'CALENDAR',
+      bedtime: settData.bedtime || '03:00',
+      wakeTime: settData.wakeTime || '11:00',
+      recommendedBoundary: settData.recommendedBoundary || '07:00',
+      customBoundary: settData.customBoundary || '07:00',
+      effectiveBoundary: settData.effectiveBoundary || '00:00',
+      effectiveBoundaryMinutes: settData.effectiveBoundaryMinutes != null
+        ? Number(settData.effectiveBoundaryMinutes)
+        : sdTimeToMinutes(settData.effectiveBoundary || '00:00'),
+      onboardingCompleted: Boolean(settData.onboardingCompleted)
+    };
+  }
+
+  function initStudyDayPreferencesUI() {
+    const modeRadios = document.querySelectorAll('input[name="sdMode"]');
+    const adaptiveFields = document.getElementById('sdAdaptiveFields');
+    const customFields = document.getElementById('sdCustomFields');
+    const bedtimeInp = document.getElementById('sdBedtime');
+    const wakeInp = document.getElementById('sdWakeTime');
+    const customInp = document.getElementById('sdCustomBoundary');
+    const recEl = document.getElementById('sdRecommendedBoundary');
+    const windowTextEl = document.getElementById('sdReportingWindowText');
+    const sleepSegEl = document.getElementById('sdSleepSegment');
+    const markerEl = document.getElementById('sdBoundaryMarker');
+    const noteEl = document.getElementById('sdMidnightNote');
+    const errEl = document.getElementById('sdValidationMsg');
+    const btnSave = document.getElementById('btnSdSave');
+    const btnCancel = document.getElementById('btnSdCancel');
+    const btnReset = document.getElementById('btnSdReset');
+
+    if (!modeRadios.length) return;
+
+    function syncInputsFromSaved() {
+      modeRadios.forEach(r => { r.checked = (r.value === studyDayPrefs.studyDayMode); });
+      if (bedtimeInp) bedtimeInp.value = studyDayPrefs.bedtime || '03:00';
+      if (wakeInp) wakeInp.value = studyDayPrefs.wakeTime || '11:00';
+      if (customInp) customInp.value = studyDayPrefs.customBoundary || '07:00';
+      updatePreview();
+    }
+
+    function getSelectedMode() {
+      for (const r of modeRadios) {
+        if (r.checked) return r.value;
+      }
+      return 'CALENDAR';
+    }
+
+    function updatePreview() {
+      const mode = getSelectedMode();
+      if (adaptiveFields) adaptiveFields.classList.toggle('hidden', mode !== 'ADAPTIVE');
+      if (customFields) customFields.classList.toggle('hidden', mode !== 'CUSTOM');
+
+      const bed = bedtimeInp ? bedtimeInp.value : '03:00';
+      const wake = wakeInp ? wakeInp.value : '11:00';
+      const customB = customInp ? customInp.value : '07:00';
+
+      let eff = '00:00';
+      let errorMsg = '';
+
+      if (mode === 'ADAPTIVE') {
+        const rec = sdRecommendBoundary(bed, wake);
+        if (!rec) {
+          errorMsg = 'Bedtime and wake-up time cannot be identical in Adaptive mode.';
+          if (recEl) recEl.textContent = 'Invalid';
+          eff = studyDayPrefs.effectiveBoundary || '00:00';
+        } else {
+          if (recEl) recEl.textContent = sdFormatAmPm(rec);
+          eff = rec;
+        }
+      } else if (mode === 'CUSTOM') {
+        eff = customB || '00:00';
+      } else {
+        eff = '00:00';
+      }
+
+      if (errEl) {
+        errEl.textContent = errorMsg;
+        errEl.classList.toggle('hidden', !errorMsg);
+      }
+
+      const ampm = sdFormatAmPm(eff);
+      if (windowTextEl) windowTextEl.textContent = `${ampm} – ${ampm} (next day)`;
+      if (noteEl) {
+        noteEl.textContent = eff === '00:00'
+          ? 'Midnight-to-midnight reporting.'
+          : `Sessions before ${ampm} belong to the previous study day.`;
+      }
+
+      const effMin = sdTimeToMinutes(eff);
+      if (markerEl) markerEl.style.left = `${(effMin / 1440) * 100}%`;
+
+      if (sleepSegEl) {
+        if (mode === 'ADAPTIVE') {
+          sleepSegEl.classList.remove('hidden');
+          const bMin = sdTimeToMinutes(bed);
+          const wMin = sdTimeToMinutes(wake);
+          const dur = (wMin - bMin + 1440) % 1440;
+          const leftPct = (bMin / 1440) * 100;
+          const widthPct = Math.min(100 - leftPct, (dur / 1440) * 100);
+          sleepSegEl.style.left = `${leftPct}%`;
+          sleepSegEl.style.width = `${widthPct}%`;
+        } else {
+          sleepSegEl.classList.add('hidden');
+        }
+      }
+    }
+
+    modeRadios.forEach(r => r.addEventListener('change', updatePreview));
+    if (bedtimeInp) bedtimeInp.addEventListener('input', updatePreview);
+    if (wakeInp) wakeInp.addEventListener('input', updatePreview);
+    if (customInp) customInp.addEventListener('input', updatePreview);
+
+    if (btnCancel) {
+      btnCancel.addEventListener('click', () => syncInputsFromSaved());
+    }
+
+    if (btnReset) {
+      btnReset.addEventListener('click', async () => {
+        modeRadios.forEach(r => { r.checked = (r.value === 'CALENDAR'); });
+        updatePreview();
+        await saveStudyDayPrefs({ studyDayMode: 'CALENDAR', onboardingCompleted: true });
+      });
+    }
+
+    if (btnSave) {
+      btnSave.addEventListener('click', async () => {
+        const mode = getSelectedMode();
+        const bed = bedtimeInp ? bedtimeInp.value : '03:00';
+        const wake = wakeInp ? wakeInp.value : '11:00';
+        const customB = customInp ? customInp.value : '07:00';
+        if (mode === 'ADAPTIVE' && bed === wake) {
+          if (errEl) {
+            errEl.textContent = 'Bedtime and wake-up time cannot be identical in Adaptive mode.';
+            errEl.classList.remove('hidden');
+          }
+          return;
+        }
+        await saveStudyDayPrefs({
+          studyDayMode: mode,
+          bedtime: bed,
+          wakeTime: wake,
+          customBoundary: customB,
+          onboardingCompleted: true
+        });
+      });
+    }
+
+    async function saveStudyDayPrefs(payload) {
+      try {
+        const res = await fetch('/api/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          if (errEl) {
+            errEl.textContent = data.error || 'Failed to save Study Day preferences.';
+            errEl.classList.remove('hidden');
+          }
+          return;
+        }
+        applyStudyDaySettingsFromServer(data);
+        syncInputsFromSaved();
+        renderLogs();
+        updateGoalWidget();
+        renderAnalysis();
+        if (typeof loadInsights === 'function') loadInsights();
+        lastObservedStudyDate = getCurrentStudyDateStr();
+      } catch (e) {
+        if (errEl) {
+          errEl.textContent = 'Network error saving Study Day preferences.';
+          errEl.classList.remove('hidden');
+        }
+      }
+    }
+
+    syncInputsFromSaved();
+  }
+
+  function maybeShowStudyDayOnboarding(settData) {
+    if (!settData || settData.onboardingCompleted) return;
+    const modal = document.getElementById('studyDayOnboardingModal');
+    if (!modal) return;
+    const bedInp = document.getElementById('onboardBedtime');
+    const wakeInp = document.getElementById('onboardWakeTime');
+    const recEl = document.getElementById('onboardRecommendedBoundary');
+    const errEl = document.getElementById('onboardValidationMsg');
+
+    function updateRec() {
+      const rec = sdRecommendBoundary(bedInp.value, wakeInp.value);
+      if (!rec) {
+        recEl.textContent = 'Invalid (bedtime = wake-up)';
+      } else {
+        recEl.textContent = sdFormatAmPm(rec);
+        errEl.classList.add('hidden');
+      }
+    }
+    bedInp.addEventListener('input', updateRec);
+    wakeInp.addEventListener('input', updateRec);
+    updateRec();
+
+    async function finishOnboarding(payload) {
+      const res = await fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        errEl.textContent = data.error || 'Invalid input.';
+        errEl.classList.remove('hidden');
+        return;
+      }
+      applyStudyDaySettingsFromServer(data);
+      modal.classList.add('hidden');
+      initStudyDayPreferencesUI();
+      renderLogs();
+      updateGoalWidget();
+      renderAnalysis();
+    }
+
+    document.getElementById('btnOnboardConfigure').addEventListener('click', () => {
+      if (bedInp.value === wakeInp.value) {
+        errEl.textContent = 'Bedtime and wake-up time cannot be identical.';
+        errEl.classList.remove('hidden');
+        return;
+      }
+      finishOnboarding({
+        studyDayMode: 'ADAPTIVE',
+        bedtime: bedInp.value,
+        wakeTime: wakeInp.value,
+        onboardingCompleted: true
+      });
+    });
+
+    document.getElementById('btnOnboardCalendar').addEventListener('click', () => {
+      finishOnboarding({ studyDayMode: 'CALENDAR', onboardingCompleted: true });
+    });
+
+    document.getElementById('btnOnboardSkip').addEventListener('click', () => {
+      finishOnboarding({ onboardingCompleted: true });
+    });
+
+    modal.classList.remove('hidden');
   }
 
 })();

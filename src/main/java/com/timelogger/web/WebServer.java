@@ -4,6 +4,11 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import com.timelogger.*;
+import com.timelogger.studyday.SessionAllocation;
+import com.timelogger.studyday.StudyDayMode;
+import com.timelogger.studyday.StudyDayPreferences;
+import com.timelogger.studyday.StudyDayRange;
+import com.timelogger.studyday.StudyDayService;
 
 import java.io.*;
 import java.net.InetSocketAddress;
@@ -12,9 +17,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.Executors;
@@ -28,13 +35,23 @@ public class WebServer {
     private volatile boolean running = false;
     private final Runnable onSwitchToDesktop;
     private final Runnable onExitApp;
+    private final Clock clock;
 
     public WebServer(int port, StorageService storageService, ExportService exportService, Runnable onSwitchToDesktop, Runnable onExitApp) {
+        this(port, storageService, exportService, onSwitchToDesktop, onExitApp, Clock.systemDefaultZone());
+    }
+
+    public WebServer(int port, StorageService storageService, ExportService exportService, Runnable onSwitchToDesktop, Runnable onExitApp, Clock clock) {
         this.port = port;
         this.storageService = storageService;
         this.exportService = exportService;
         this.onSwitchToDesktop = onSwitchToDesktop;
         this.onExitApp = onExitApp;
+        this.clock = clock != null ? clock : Clock.systemDefaultZone();
+    }
+
+    private StudyDayService createStudyDayService() {
+        return new StudyDayService(storageService.loadStudyDayPreferences(), clock);
     }
 
     public synchronized void start() throws IOException {
@@ -519,13 +536,55 @@ public class WebServer {
             }
             String method = exchange.getRequestMethod().toUpperCase();
             if ("GET".equals(method)) {
-                boolean notif = storageService.loadNotificationEnabled();
-                boolean breakRem = storageService.loadBreakRemindersEnabled();
-                String prefMode = storageService.loadPreferredLaunchMode();
-                sendJson(exchange, 200, "{\"notificationsEnabled\":" + notif + ",\"breakRemindersEnabled\":" + breakRem + ",\"preferredLaunchMode\":\"" + escapeJson(prefMode) + "\"}");
+                sendJson(exchange, 200, buildSettingsJson(false));
             } else if ("POST".equals(method)) {
                 String body = readBody(exchange);
                 Map<String, String> d = parseJsonSimple(body);
+
+                boolean hasStudyDayUpdate = d.containsKey("studyDayMode")
+                    || d.containsKey("bedtime")
+                    || d.containsKey("wakeTime")
+                    || d.containsKey("customBoundary")
+                    || d.containsKey("onboardingCompleted");
+
+                StudyDayPreferences updatedPrefs = null;
+                if (hasStudyDayUpdate) {
+                    StudyDayPreferences current = storageService.loadStudyDayPreferences();
+                    try {
+                        StudyDayMode mode = d.containsKey("studyDayMode")
+                            ? StudyDayMode.fromString(d.get("studyDayMode"))
+                            : current.getMode();
+                        LocalTime bedtime = d.containsKey("bedtime")
+                            ? StudyDayPreferences.parseTimeStrict(d.get("bedtime"))
+                            : current.getBedtime();
+                        LocalTime wakeTime = d.containsKey("wakeTime")
+                            ? StudyDayPreferences.parseTimeStrict(d.get("wakeTime"))
+                            : current.getWakeTime();
+                        LocalTime customBoundary = d.containsKey("customBoundary")
+                            ? StudyDayPreferences.parseTimeStrict(d.get("customBoundary"))
+                            : current.getCustomBoundary();
+                        boolean onboardingCompleted = d.containsKey("onboardingCompleted")
+                            ? parseBooleanStrict(d.get("onboardingCompleted"), "onboardingCompleted")
+                            : current.isOnboardingCompleted();
+
+                        updatedPrefs = new StudyDayPreferences(
+                            StudyDayPreferences.CURRENT_VERSION,
+                            mode,
+                            bedtime,
+                            wakeTime,
+                            customBoundary,
+                            onboardingCompleted
+                        );
+                    } catch (IllegalArgumentException ex) {
+                        sendJson(exchange, 400, "{\"error\":\"" + escapeJson(ex.getMessage()) + "\"}");
+                        return;
+                    }
+                }
+
+                // Persist all validated changes
+                if (updatedPrefs != null) {
+                    storageService.saveStudyDayPreferences(updatedPrefs);
+                }
                 if (d.containsKey("notificationsEnabled")) {
                     storageService.saveNotificationEnabled(Boolean.parseBoolean(d.get("notificationsEnabled")));
                 }
@@ -535,10 +594,51 @@ public class WebServer {
                 if (d.containsKey("preferredLaunchMode")) {
                     storageService.savePreferredLaunchMode(d.get("preferredLaunchMode"));
                 }
-                sendJson(exchange, 200, "{\"success\":true}");
+                sendJson(exchange, 200, buildSettingsJson(true));
             } else {
                 sendResponse(exchange, 405, "text/plain", "Method Not Allowed");
             }
+        }
+
+        private boolean parseBooleanStrict(String raw, String field) {
+            if (raw == null) throw new IllegalArgumentException("Invalid boolean for " + field);
+            String t = raw.trim().toLowerCase(Locale.ROOT);
+            if ("true".equals(t)) return true;
+            if ("false".equals(t)) return false;
+            throw new IllegalArgumentException("Invalid boolean for " + field + ": " + raw);
+        }
+
+        private String buildSettingsJson(boolean includeSuccess) {
+            boolean notif = storageService.loadNotificationEnabled();
+            boolean breakRem = storageService.loadBreakRemindersEnabled();
+            String prefMode = storageService.loadPreferredLaunchMode();
+            StudyDayService sds = createStudyDayService();
+            StudyDayPreferences prefs = sds.getPreferences();
+            LocalDate currentStudyDate = sds.getCurrentStudyDate();
+            LocalDateTime dayStart = sds.getDayStart(currentStudyDate);
+            LocalDateTime dayEnd = sds.getDayEnd(currentStudyDate);
+
+            StringBuilder json = new StringBuilder("{");
+            if (includeSuccess) {
+                json.append("\"success\":true,");
+            }
+            json.append("\"notificationsEnabled\":").append(notif).append(",");
+            json.append("\"breakRemindersEnabled\":").append(breakRem).append(",");
+            json.append("\"preferredLaunchMode\":\"").append(escapeJson(prefMode)).append("\",");
+            json.append("\"studyDayMode\":\"").append(prefs.getMode().name()).append("\",");
+            json.append("\"bedtime\":\"").append(prefs.getBedtime().toString()).append("\",");
+            json.append("\"wakeTime\":\"").append(prefs.getWakeTime().toString()).append("\",");
+            json.append("\"recommendedBoundary\":\"").append(prefs.getRecommendedBoundary().toString()).append("\",");
+            json.append("\"customBoundary\":\"").append(prefs.getCustomBoundary().toString()).append("\",");
+            json.append("\"effectiveBoundary\":\"").append(prefs.getEffectiveBoundary().toString()).append("\",");
+            json.append("\"effectiveBoundaryMinutes\":").append(prefs.getEffectiveBoundaryMinutes()).append(",");
+            json.append("\"onboardingCompleted\":").append(prefs.isOnboardingCompleted()).append(",");
+            json.append("\"currentStudyDate\":\"").append(currentStudyDate.toString()).append("\",");
+            json.append("\"currentStudyDayStart\":\"").append(dayStart.format(DateTimeFormatter.ISO_LOCAL_DATE_TIME)).append("\",");
+            json.append("\"currentStudyDayEnd\":\"").append(dayEnd.format(DateTimeFormatter.ISO_LOCAL_DATE_TIME)).append("\",");
+            json.append("\"serverZoneId\":\"").append(escapeJson(clock.getZone().getId())).append("\"");
+            json.append("}");
+            return json.toString();
         }
     }
 
@@ -550,16 +650,21 @@ public class WebServer {
                 handleCors(exchange);
                 return;
             }
+            StudyDayService sds = createStudyDayService();
             List<SessionRecord> allSessions = storageService.loadSessions();
-            LocalDate today = LocalDate.now();
-            LocalDate sevenDaysAgo = today.minusDays(6);
-
-            List<SessionRecord> recentSessions = allSessions.stream()
-                .filter(s -> !s.getStartTime().toLocalDate().isBefore(sevenDaysAgo) && !s.getStartTime().toLocalDate().isAfter(today))
+            LocalDate today = sds.getCurrentStudyDate();
+            StudyDayRange last7Range = sds.resolvePeriod("Last 7 Days");
+            List<SessionAllocation> recentAllocations = sds.allocateSessions(allSessions, last7Range);
+            List<SessionRecord> recentSessions = recentAllocations.stream()
+                .filter(SessionAllocation::isAttributesDiscreteMetrics)
+                .map(SessionAllocation::getOriginalSession)
                 .collect(Collectors.toList());
 
-            double totalHours = recentSessions.stream().mapToLong(SessionRecord::getDurationSeconds).sum() / 3600.0;
-            Set<LocalDate> activeDates = recentSessions.stream().map(s -> s.getStartTime().toLocalDate()).collect(Collectors.toSet());
+            double totalHours = recentAllocations.stream().mapToLong(SessionAllocation::getAllocatedActiveSeconds).sum() / 3600.0;
+            Set<LocalDate> activeDates = recentAllocations.stream()
+                .filter(a -> a.getAllocatedActiveSeconds() > 0)
+                .map(SessionAllocation::getStudyDate)
+                .collect(Collectors.toSet());
             int activeDaysCount = activeDates.size();
 
             int consecutiveActiveDays = 0;
@@ -579,17 +684,17 @@ public class WebServer {
 
             double totalBreakRatioSum = 0;
             int activeDaysWithSessions = 0;
-            Map<LocalDate, List<SessionRecord>> sessionsByDate = recentSessions.stream()
-                .collect(Collectors.groupingBy(s -> s.getStartTime().toLocalDate()));
+            Map<LocalDate, List<SessionAllocation>> allocsByDate = recentAllocations.stream()
+                .collect(Collectors.groupingBy(SessionAllocation::getStudyDate));
 
-            for (Map.Entry<LocalDate, List<SessionRecord>> entry : sessionsByDate.entrySet()) {
-                List<SessionRecord> dailySessions = new ArrayList<>(entry.getValue());
-                dailySessions.sort(Comparator.comparing(SessionRecord::getStartTime));
-                long activeSeconds = dailySessions.stream().mapToLong(SessionRecord::getDurationSeconds).sum();
+            for (Map.Entry<LocalDate, List<SessionAllocation>> entry : allocsByDate.entrySet()) {
+                List<SessionAllocation> dailyAllocs = new ArrayList<>(entry.getValue());
+                dailyAllocs.sort(Comparator.comparing(SessionAllocation::getIntervalStart));
+                long activeSeconds = dailyAllocs.stream().mapToLong(SessionAllocation::getAllocatedActiveSeconds).sum();
                 long breakSeconds = 0;
-                for (int i = 0; i < dailySessions.size() - 1; i++) {
-                    LocalDateTime endPrev = dailySessions.get(i).getEndTime();
-                    LocalDateTime startNext = dailySessions.get(i + 1).getStartTime();
+                for (int i = 0; i < dailyAllocs.size() - 1; i++) {
+                    LocalDateTime endPrev = dailyAllocs.get(i).getIntervalEnd();
+                    LocalDateTime startNext = dailyAllocs.get(i + 1).getIntervalStart();
                     long gap = Duration.between(endPrev, startNext).toSeconds();
                     if (gap > 0) breakSeconds += gap;
                 }
@@ -612,9 +717,9 @@ public class WebServer {
 
             long totalSpanSeconds = 0;
             long totalActiveSeconds = 0;
-            for (SessionRecord s : recentSessions) {
-                totalSpanSeconds += Duration.between(s.getStartTime(), s.getEndTime()).toSeconds();
-                totalActiveSeconds += s.getDurationSeconds();
+            for (SessionAllocation alloc : recentAllocations) {
+                totalSpanSeconds += Math.max(0L, Duration.between(alloc.getIntervalStart(), alloc.getIntervalEnd()).toSeconds());
+                totalActiveSeconds += alloc.getAllocatedActiveSeconds();
             }
             long totalMidSessionBreaks = Math.max(0, totalSpanSeconds - totalActiveSeconds);
             double efficiencyVal = totalSpanSeconds > 0 ? ((double) totalActiveSeconds / totalSpanSeconds) * 100.0 : 100.0;
@@ -668,36 +773,39 @@ public class WebServer {
             Map<String, String> params = parseQueryParams(query);
             String period = params.getOrDefault("period", "weekly");
 
+            StudyDayService sds = createStudyDayService();
+            StudyDayPreferences prefs = sds.getPreferences();
             List<SessionRecord> all = storageService.loadSessions();
-            LocalDate today = LocalDate.now();
-            List<SessionRecord> toExport;
-            String reportTitle;
+            LocalDate today = sds.getCurrentStudyDate();
+            StudyDayRange range;
+            String fileTag = period.toLowerCase(Locale.ROOT);
 
             if ("monthly".equalsIgnoreCase(period)) {
-                LocalDate startMonth = today.withDayOfMonth(1);
-                toExport = all.stream().filter(s -> !s.getStartTime().toLocalDate().isBefore(startMonth)).collect(Collectors.toList());
-                reportTitle = "Monthly Report - " + today.getMonth().name() + " " + today.getYear();
+                range = sds.resolvePeriod("Previous Completed Month");
+            } else if ("this_month".equalsIgnoreCase(period)) {
+                range = sds.resolvePeriod("This Month");
+            } else if ("last7".equalsIgnoreCase(period)) {
+                range = sds.resolvePeriod("Last 7 Days");
+            } else if ("all".equalsIgnoreCase(period)) {
+                range = sds.resolvePeriod("All Time");
             } else if ("custom".equalsIgnoreCase(period)) {
                 String startStr = params.get("start");
                 String endStr = params.get("end");
                 LocalDate startD = (startStr != null && !startStr.isEmpty()) ? LocalDate.parse(startStr) : today.minusDays(7);
                 LocalDate endD = (endStr != null && !endStr.isEmpty()) ? LocalDate.parse(endStr) : today;
-                toExport = all.stream().filter(s -> {
-                    LocalDate d = s.getStartTime().toLocalDate();
-                    return !d.isBefore(startD) && !d.isAfter(endD);
-                }).collect(Collectors.toList());
-                reportTitle = "Custom Range Report (" + startD + " to " + endD + ")";
+                range = sds.resolveDateRange("Custom", startD, endD);
             } else {
-                LocalDate startWeek = today.minusDays(6);
-                toExport = all.stream().filter(s -> !s.getStartTime().toLocalDate().isBefore(startWeek)).collect(Collectors.toList());
-                reportTitle = "Weekly Report (Last 7 Days)";
+                range = sds.resolvePeriod("Previous Completed Week");
             }
 
             Path tempXlsx = Files.createTempFile("timelogger_export_", ".xlsx");
             try {
-                exportService.exportReport(tempXlsx, toExport, reportTitle);
+                exportService.exportReport(tempXlsx, all, prefs, range);
                 byte[] bytes = Files.readAllBytes(tempXlsx);
-                String filename = "TimeLogger_" + period.toLowerCase() + "_" + today.format(DateTimeFormatter.ofPattern("yyyyMMdd")) + ".xlsx";
+                String dateTag = (!range.isAllTime() && range.getStartStudyDate() != null && range.getEndStudyDate() != null)
+                    ? range.getStartStudyDate() + "_to_" + range.getEndStudyDate()
+                    : today.format(DateTimeFormatter.ofPattern("yyyyMMdd"));
+                String filename = "TimeLogger_" + fileTag + "_" + dateTag + ".xlsx";
 
                 exchange.getResponseHeaders().set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
                 exchange.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"" + filename + "\"");
@@ -1043,27 +1151,29 @@ public class WebServer {
         sb.append("- Tracking Active Period: From ").append(firstSessionDate).append(" to ").append(lastSessionDate).append("\n");
         sb.append("- Configured Subject List: ").append(String.join(", ", subjects)).append("\n\n");
 
-        sb.append("### STUDY METRICS OVERVIEW (Last 7 Days):\n");
-        LocalDate today = LocalDate.now();
-        LocalDate sevenDaysAgo = today.minusDays(6);
-
-        List<SessionRecord> recentSessions = allSessions.stream()
-            .filter(s -> !s.getStartTime().toLocalDate().isBefore(sevenDaysAgo) && !s.getStartTime().toLocalDate().isAfter(today))
+        StudyDayService sds = createStudyDayService();
+        sb.append("### STUDY METRICS OVERVIEW (Last 7 Study Days, boundary ")
+          .append(sds.getEffectiveBoundary().toString()).append("):\n");
+        LocalDate today = sds.getCurrentStudyDate();
+        StudyDayRange last7Range = sds.resolvePeriod("Last 7 Days");
+        List<SessionAllocation> recentAllocations = sds.allocateSessions(allSessions, last7Range);
+        List<SessionRecord> recentSessions = recentAllocations.stream()
+            .filter(SessionAllocation::isAttributesDiscreteMetrics)
+            .map(SessionAllocation::getOriginalSession)
             .collect(Collectors.toList());
 
-        double totalHours = recentSessions.stream().mapToLong(SessionRecord::getDurationSeconds).sum() / 3600.0;
+        double totalHours = recentAllocations.stream().mapToLong(SessionAllocation::getAllocatedActiveSeconds).sum() / 3600.0;
         sb.append("- Total Hours Tracked: ").append(String.format(Locale.US, "%.2f hrs\n", totalHours));
 
-        Set<LocalDate> activeDates = recentSessions.stream().map(s -> s.getStartTime().toLocalDate()).collect(Collectors.toSet());
+        Set<LocalDate> activeDates = recentAllocations.stream()
+            .filter(a -> a.getAllocatedActiveSeconds() > 0)
+            .map(SessionAllocation::getStudyDate)
+            .collect(Collectors.toSet());
         sb.append("- Active Days: ").append(activeDates.size()).append(" / 7 days\n");
 
         // Calculate Goal Streaks
         int dailyGoal = storageService.loadDailyGoalMinutes();
-        Map<LocalDate, Long> secondsPerDay = new HashMap<>();
-        for (SessionRecord s : allSessions) {
-            LocalDate d = s.getStartTime().toLocalDate();
-            secondsPerDay.put(d, secondsPerDay.getOrDefault(d, 0L) + s.getDurationSeconds());
-        }
+        Map<LocalDate, Long> secondsPerDay = sds.aggregateByStudyDay(allSessions);
         int todayMins = (int) (secondsPerDay.getOrDefault(today, 0L) / 60);
         int currentStreak = 0;
         java.util.function.Predicate<LocalDate> metGoal = d -> (secondsPerDay.getOrDefault(d, 0L) / 60) >= dailyGoal;
@@ -1077,7 +1187,7 @@ public class WebServer {
 
         int maxStreak = 0;
         int running = 0;
-        LocalDate earliest = allSessions.stream().map(s -> s.getStartTime().toLocalDate()).min(LocalDate::compareTo).orElse(today);
+        LocalDate earliest = secondsPerDay.keySet().stream().min(LocalDate::compareTo).orElse(today);
         LocalDate dCheck = earliest;
         while (!dCheck.isAfter(today)) {
             if (metGoal.test(dCheck)) {
@@ -1096,14 +1206,14 @@ public class WebServer {
         // Burnout & Productivity
         double totalBreakRatioSum = 0;
         int activeDaysWithSessions = 0;
-        Map<LocalDate, List<SessionRecord>> sessionsByDate = recentSessions.stream().collect(Collectors.groupingBy(s -> s.getStartTime().toLocalDate()));
-        for (Map.Entry<LocalDate, List<SessionRecord>> entry : sessionsByDate.entrySet()) {
-            List<SessionRecord> daily = new ArrayList<>(entry.getValue());
-            daily.sort(Comparator.comparing(SessionRecord::getStartTime));
-            long actSec = daily.stream().mapToLong(SessionRecord::getDurationSeconds).sum();
+        Map<LocalDate, List<SessionAllocation>> allocsByDate = recentAllocations.stream().collect(Collectors.groupingBy(SessionAllocation::getStudyDate));
+        for (Map.Entry<LocalDate, List<SessionAllocation>> entry : allocsByDate.entrySet()) {
+            List<SessionAllocation> daily = new ArrayList<>(entry.getValue());
+            daily.sort(Comparator.comparing(SessionAllocation::getIntervalStart));
+            long actSec = daily.stream().mapToLong(SessionAllocation::getAllocatedActiveSeconds).sum();
             long brkSec = 0;
             for (int i = 0; i < daily.size() - 1; i++) {
-                long gap = Duration.between(daily.get(i).getEndTime(), daily.get(i + 1).getStartTime()).toSeconds();
+                long gap = Duration.between(daily.get(i).getIntervalEnd(), daily.get(i + 1).getIntervalStart()).toSeconds();
                 if (gap > 0) brkSec += gap;
             }
             if (actSec > 0) {
@@ -1139,10 +1249,10 @@ public class WebServer {
         sb.append("- Cognitive Focus Score: ").append(String.format(Locale.US, "%.1f / 100\n", avgFocusScore));
 
         long recentSpanSec = 0;
-        for (SessionRecord s : recentSessions) {
-            recentSpanSec += Duration.between(s.getStartTime(), s.getEndTime()).toSeconds();
+        for (SessionAllocation alloc : recentAllocations) {
+            recentSpanSec += Math.max(0L, Duration.between(alloc.getIntervalStart(), alloc.getIntervalEnd()).toSeconds());
         }
-        long totalRecentActive = recentSessions.stream().mapToLong(SessionRecord::getDurationSeconds).sum();
+        long totalRecentActive = recentAllocations.stream().mapToLong(SessionAllocation::getAllocatedActiveSeconds).sum();
         long recentMidBreaks = Math.max(0, recentSpanSec - totalRecentActive);
         int recentXpGained = (int) Math.round(totalRecentActive / 60.0);
         int recentXpDeducted = (int) Math.round(recentMidBreaks / 60.0 * 0.25);

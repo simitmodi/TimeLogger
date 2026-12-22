@@ -1,10 +1,16 @@
 package com.timelogger;
 
+import com.timelogger.studyday.StudyDayPreferences;
+
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -19,13 +25,24 @@ public class StorageService {
     private final Path sessionsFile;
     private final Path activeSessionFile;
     private final Path remindersFile;
+    private final Path studyDayFile;
 
     public StorageService() {
-        this.appDirectory = Paths.get(System.getProperty("user.dir"));
-        this.subjectsFile = appDirectory.resolve("subjects.txt");
-        this.sessionsFile = appDirectory.resolve("sessions.log");
-        this.activeSessionFile = appDirectory.resolve("active_session.state");
-        this.remindersFile = appDirectory.resolve("reminders.json");
+        this(Paths.get(System.getProperty("user.dir")));
+    }
+
+    public StorageService(Path appDirectory) {
+        this.appDirectory = appDirectory != null ? appDirectory : Paths.get(System.getProperty("user.dir"));
+        try {
+            Files.createDirectories(this.appDirectory);
+        } catch (IOException e) {
+            throw new RuntimeException("Unable to create app directory", e);
+        }
+        this.subjectsFile = this.appDirectory.resolve("subjects.txt");
+        this.sessionsFile = this.appDirectory.resolve("sessions.log");
+        this.activeSessionFile = this.appDirectory.resolve("active_session.state");
+        this.remindersFile = this.appDirectory.resolve("reminders.json");
+        this.studyDayFile = this.appDirectory.resolve("study_day.properties");
         initialize();
     }
 
@@ -338,10 +355,11 @@ public class StorageService {
                 return;
             }
 
-            if (Files.exists(sessionsFile) || Files.exists(subjectsFile)) {
+            if (Files.exists(sessionsFile) || Files.exists(subjectsFile) || Files.exists(studyDayFile)) {
                 try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(Files.newOutputStream(backupZipFile))) {
                     addToZip(zos, sessionsFile, "sessions.log");
                     addToZip(zos, subjectsFile, "subjects.txt");
+                    addToZip(zos, studyDayFile, "study_day.properties");
                 }
             }
 
@@ -1104,5 +1122,41 @@ public class StorageService {
                 .replace("\n", "\\n")
                 .replace("\r", "\\r")
                 .replace("\t", "\\t");
+    }
+
+    public synchronized StudyDayPreferences loadStudyDayPreferences() {
+        if (!Files.exists(studyDayFile)) {
+            return StudyDayPreferences.defaults();
+        }
+        java.util.Properties props = new java.util.Properties();
+        try (InputStream in = Files.newInputStream(studyDayFile)) {
+            props.load(in);
+            return StudyDayPreferences.fromProperties(props);
+        } catch (Exception e) {
+            return StudyDayPreferences.defaults();
+        }
+    }
+
+    public synchronized void saveStudyDayPreferences(StudyDayPreferences prefs) {
+        if (prefs == null) {
+            throw new IllegalArgumentException("StudyDayPreferences cannot be null.");
+        }
+        prefs.validate();
+        java.util.Properties props = prefs.toProperties();
+        Path tempFile = appDirectory.resolve("study_day.properties.tmp");
+        try {
+            try (OutputStream out = Files.newOutputStream(tempFile,
+                    StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING)) {
+                props.store(out, "TimeLogger Adaptive Study Day Preferences");
+            }
+            try {
+                Files.move(tempFile, studyDayFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(tempFile, studyDayFile, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException e) {
+            try { Files.deleteIfExists(tempFile); } catch (IOException ignored) {}
+            throw new RuntimeException("Unable to save study day preferences: " + e.getMessage(), e);
+        }
     }
 }
