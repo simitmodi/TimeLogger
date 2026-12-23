@@ -143,6 +143,10 @@ public class AppFrame extends JFrame {
         "Weekly Test", "Topic-wise Test", "Subject-wise Test", "Multi-Subject Test", "Full-Length Mock"
     });
     final JTextField stopwatchTestNameField = new JTextField(15);
+    private JLabel stopwatchTestNameLabel;
+    private final JLabel stopwatchSubjectCaptionLabel = new JLabel("Subject:");
+    private final JButton stopwatchMultiSubjectBtn = new JButton("Select Subjects...");
+    private final java.util.Set<String> selectedMultiSubjects = new java.util.LinkedHashSet<>();
     private final ModernButton stopwatchStartButton = new ModernButton("Start", ModernButton.ButtonStyle.PRIMARY);
     private final ModernButton stopwatchPauseResumeButton = new ModernButton("Pause", ModernButton.ButtonStyle.WARNING);
     private final ModernButton stopwatchStopButton = new ModernButton("Stop & Log", ModernButton.ButtonStyle.SUCCESS);
@@ -701,10 +705,13 @@ public class AppFrame extends JFrame {
         JPanel topRow = new JPanel(new FlowLayout(FlowLayout.CENTER, 14, 0));
         topRow.setOpaque(false);
 
-        JLabel subLabel = new JLabel("Subject:");
-        subLabel.setFont(new Font("Segoe UI", Font.BOLD, 13));
-        topRow.add(subLabel);
+        stopwatchSubjectCaptionLabel.setFont(new Font("Segoe UI", Font.BOLD, 13));
+        topRow.add(stopwatchSubjectCaptionLabel);
         topRow.add(stopwatchSubjectCombo);
+        stopwatchMultiSubjectBtn.setFont(new Font("Segoe UI", Font.PLAIN, 12));
+        stopwatchMultiSubjectBtn.setVisible(false);
+        stopwatchMultiSubjectBtn.addActionListener(e -> showMultiSubjectPopup());
+        topRow.add(stopwatchMultiSubjectBtn);
 
         JLabel actLabel = new JLabel("Activity:");
         actLabel.setFont(new Font("Segoe UI", Font.BOLD, 13));
@@ -924,13 +931,14 @@ public class AppFrame extends JFrame {
         testTypeLabel.setFont(new Font("Segoe UI", Font.BOLD, 12));
         testCard.add(testTypeLabel);
         testCard.add(stopwatchTestTypeCombo);
-        JLabel testNameLabel = new JLabel("Topics Included:");
-        testNameLabel.setFont(new Font("Segoe UI", Font.BOLD, 12));
-        testCard.add(testNameLabel);
+        stopwatchTestNameLabel = new JLabel("Topics Included:");
+        stopwatchTestNameLabel.setFont(new Font("Segoe UI", Font.BOLD, 12));
+        testCard.add(stopwatchTestNameLabel);
         stopwatchTestNameField.setToolTipText("Comma-separated topics included in this test (e.g. Arrays, Trees)");
         testCard.add(stopwatchTestNameField);
 
         stopwatchTestTypeCombo.addActionListener(e -> {
+            updateTestModeFields();
             updateTimeLabelsFontSize();
             updateStopwatchSessionDetails();
         });
@@ -949,6 +957,7 @@ public class AppFrame extends JFrame {
             if ("Lecture".equals(selected)) {
                 autoPopulateNextLectureFields();
             }
+            updateTestModeFields();
             stopwatchActivitySubPanel.revalidate();
             stopwatchActivitySubPanel.repaint();
             config.revalidate();
@@ -2086,10 +2095,146 @@ public class AppFrame extends JFrame {
         } else if ("Test".equals(activityType)) {
             String testType = (String) stopwatchTestTypeCombo.getSelectedItem();
             if (testType == null) testType = "Topic-wise Test";
-            String testName = stopwatchTestNameField.getText().trim();
+            String testName = getEffectiveStopwatchTestTopics();
             return "Test: " + testType + (testName.isEmpty() ? "" : ", " + testName);
         }
         return "";
+    }
+
+    private boolean isMultiSubjectTestMode() {
+        if (!"Test".equals(stopwatchActivityTypeCombo.getSelectedItem())) return false;
+        String testType = (String) stopwatchTestTypeCombo.getSelectedItem();
+        return "Multi-Subject Test".equals(testType) || "Full-Length Mock".equals(testType);
+    }
+
+    private boolean isSubjectWiseTestMode() {
+        return "Test".equals(stopwatchActivityTypeCombo.getSelectedItem())
+            && "Subject-wise Test".equals(stopwatchTestTypeCombo.getSelectedItem());
+    }
+
+    private void updateTestModeFields() {
+        boolean isTest = "Test".equals(stopwatchActivityTypeCombo.getSelectedItem());
+        boolean isSubjectWise = isSubjectWiseTestMode();
+        boolean isMulti = isMultiSubjectTestMode();
+        String testType = (String) stopwatchTestTypeCombo.getSelectedItem();
+
+        if (stopwatchTestNameLabel != null) {
+            stopwatchTestNameLabel.setVisible(!isSubjectWise);
+        }
+        stopwatchTestNameField.setVisible(!isSubjectWise);
+
+        if (isMulti) {
+            if ("Full-Length Mock".equals(testType) && selectedMultiSubjects.isEmpty()) {
+                selectedMultiSubjects.addAll(subjects);
+            }
+            stopwatchSubjectCaptionLabel.setText("Subjects:");
+            stopwatchSubjectCombo.setVisible(false);
+            stopwatchMultiSubjectBtn.setVisible(true);
+            updateMultiSubjectButtonText();
+        } else {
+            stopwatchSubjectCaptionLabel.setText("Subject:");
+            stopwatchSubjectCombo.setVisible(true);
+            stopwatchMultiSubjectBtn.setVisible(false);
+        }
+
+        if (stopwatchSubjectCaptionLabel.getParent() != null) {
+            stopwatchSubjectCaptionLabel.getParent().revalidate();
+            stopwatchSubjectCaptionLabel.getParent().repaint();
+        }
+        if (stopwatchTestNameField.getParent() != null) {
+            stopwatchTestNameField.getParent().revalidate();
+            stopwatchTestNameField.getParent().repaint();
+        }
+    }
+
+    private void showMultiSubjectPopup() {
+        javax.swing.JPopupMenu popup = new javax.swing.JPopupMenu();
+        javax.swing.JMenuItem selectAllItem = new javax.swing.JMenuItem("Select All");
+        selectAllItem.addActionListener(e -> {
+            selectedMultiSubjects.clear();
+            selectedMultiSubjects.addAll(subjects);
+            updateMultiSubjectButtonText();
+            updateTimeLabelsFontSize();
+            updateStopwatchSessionDetails();
+        });
+        javax.swing.JMenuItem clearItem = new javax.swing.JMenuItem("Clear Selection");
+        clearItem.addActionListener(e -> {
+            selectedMultiSubjects.clear();
+            updateMultiSubjectButtonText();
+            updateTimeLabelsFontSize();
+            updateStopwatchSessionDetails();
+        });
+        popup.add(selectAllItem);
+        popup.add(clearItem);
+        popup.addSeparator();
+
+        for (String sub : subjects) {
+            javax.swing.JCheckBoxMenuItem cb = new javax.swing.JCheckBoxMenuItem(sub, selectedMultiSubjects.contains(sub));
+            cb.addActionListener(e -> {
+                if (cb.isSelected()) {
+                    selectedMultiSubjects.add(sub);
+                } else {
+                    selectedMultiSubjects.remove(sub);
+                }
+                updateMultiSubjectButtonText();
+                updateTimeLabelsFontSize();
+                updateStopwatchSessionDetails();
+            });
+            popup.add(cb);
+        }
+        popup.show(stopwatchMultiSubjectBtn, 0, stopwatchMultiSubjectBtn.getHeight());
+    }
+
+    private void updateMultiSubjectButtonText() {
+        selectedMultiSubjects.retainAll(subjects);
+        if (selectedMultiSubjects.isEmpty()) {
+            stopwatchMultiSubjectBtn.setText("Select Subjects...");
+        } else if (!subjects.isEmpty() && selectedMultiSubjects.size() == subjects.size() && subjects.size() > 1) {
+            stopwatchMultiSubjectBtn.setText("All Subjects (" + subjects.size() + ")");
+        } else if (selectedMultiSubjects.size() <= 2) {
+            stopwatchMultiSubjectBtn.setText(String.join(", ", selectedMultiSubjects));
+        } else {
+            java.util.Iterator<String> it = selectedMultiSubjects.iterator();
+            String first = it.next();
+            stopwatchMultiSubjectBtn.setText(first + " +" + (selectedMultiSubjects.size() - 1) + " more");
+        }
+    }
+
+    private void setMultiSubjectsFromString(String subjectStr) {
+        selectedMultiSubjects.clear();
+        if (subjectStr == null || subjectStr.isBlank()) return;
+        if ("All Subjects".equalsIgnoreCase(subjectStr.trim())) {
+            selectedMultiSubjects.addAll(subjects);
+            return;
+        }
+        for (String part : subjectStr.split(",")) {
+            String trimmed = part.trim();
+            for (String s : subjects) {
+                if (s.equalsIgnoreCase(trimmed)) {
+                    selectedMultiSubjects.add(s);
+                }
+            }
+        }
+    }
+
+    private String getEffectiveStopwatchSubject() {
+        if (isMultiSubjectTestMode()) {
+            selectedMultiSubjects.retainAll(subjects);
+            if (selectedMultiSubjects.isEmpty()) return "";
+            if (!subjects.isEmpty() && selectedMultiSubjects.size() == subjects.size() && subjects.size() > 1) {
+                return "All Subjects";
+            }
+            return String.join(", ", selectedMultiSubjects);
+        }
+        String single = (String) stopwatchSubjectCombo.getSelectedItem();
+        return single != null ? single : "";
+    }
+
+    private String getEffectiveStopwatchTestTopics() {
+        if (isSubjectWiseTestMode()) {
+            return "";
+        }
+        return stopwatchTestNameField.getText().trim();
     }
 
     private static int[] parseTestMetrics(String desc) {
@@ -3189,6 +3334,11 @@ public class AppFrame extends JFrame {
             String[] parsed = parseTestTypeAndName(desc);
             stopwatchTestTypeCombo.setSelectedItem(parsed[0]);
             stopwatchTestNameField.setText("-".equals(parsed[1]) ? "" : parsed[1]);
+            if (isMultiSubjectTestMode()) {
+                String multiSub = resumedSession != null ? resumedSession.getSubject() : stopwatchSubject;
+                setMultiSubjectsFromString(multiSub);
+            }
+            updateTestModeFields();
         } else {
             stopwatchActivityTypeCombo.setSelectedItem("General");
             stopwatchActivityField.setText(desc);
@@ -3325,7 +3475,7 @@ public class AppFrame extends JFrame {
     }
 
     private void updateStopwatchSessionDetails() {
-        String selSub = stopwatchStarted ? stopwatchSubject : (String) stopwatchSubjectCombo.getSelectedItem();
+        String selSub = stopwatchStarted ? stopwatchSubject : getEffectiveStopwatchSubject();
         stopwatchSubjectLabel.setText(selSub != null && !selSub.isEmpty() ? selSub : "-");
 
         String activityType = (String) stopwatchActivityTypeCombo.getSelectedItem();
@@ -3358,7 +3508,7 @@ public class AppFrame extends JFrame {
             }
         } else if ("Test".equals(activityType)) {
             String testType = (String) stopwatchTestTypeCombo.getSelectedItem();
-            String testName = stopwatchTestNameField.getText().trim();
+            String testName = getEffectiveStopwatchTestTopics();
             detail = "Activity: Test (" + (testType != null ? testType : "Test");
             if (!testName.isEmpty()) {
                 detail += " • " + testName;
@@ -3389,11 +3539,13 @@ public class AppFrame extends JFrame {
         }
 
         if (!stopwatchStarted) {
-            String selectedSubject = (String) stopwatchSubjectCombo.getSelectedItem();
+            String selectedSubject = getEffectiveStopwatchSubject();
 
             if (selectedSubject == null || selectedSubject.trim().isEmpty()) {
                 JOptionPane.showMessageDialog(this,
-                    "Select a subject from the list before starting stopwatch.",
+                    isMultiSubjectTestMode()
+                        ? "Select at least one subject before starting the test."
+                        : "Select a subject from the list before starting stopwatch.",
                     "No Subject Selected",
                     JOptionPane.WARNING_MESSAGE);
                 return;
@@ -3545,7 +3697,7 @@ public class AppFrame extends JFrame {
         } else if ("Test".equals(activityType)) {
             String testType = (String) stopwatchTestTypeCombo.getSelectedItem();
             if (testType == null) testType = "Topic-wise Test";
-            String testName = stopwatchTestNameField.getText().trim();
+            String testName = getEffectiveStopwatchTestTopics();
             int asked = 0;
             int correct = 0;
 
@@ -3765,6 +3917,7 @@ public class AppFrame extends JFrame {
         stopwatchStopButton.setEnabled(stopwatchStarted);
         stopwatchResetButton.setEnabled(stopwatchStarted);
         stopwatchSubjectCombo.setEnabled(!stopwatchStarted);
+        stopwatchMultiSubjectBtn.setEnabled(!stopwatchStarted);
         stopwatchActivityTypeCombo.setEnabled(!stopwatchStarted);
         stopwatchActivityField.setEnabled(!stopwatchStarted);
         stopwatchQuestionTypeCombo.setEnabled(!stopwatchStarted);
@@ -5226,13 +5379,13 @@ public class AppFrame extends JFrame {
                 activityDetail = "Revision: " + topic;
             } else if ("Test".equals(activityType)) {
                 String testType = (String) stopwatchTestTypeCombo.getSelectedItem();
-                String testName = stopwatchTestNameField.getText().trim();
+                String testName = getEffectiveStopwatchTestTopics();
                 activityDetail = "Test: " + (testType != null ? testType : "Topic-wise Test") + (testName.isEmpty() ? "" : ", " + testName);
             }
 
             ActiveSessionState state = new ActiveSessionState(
                 ActiveSessionState.SessionMode.STOPWATCH,
-                stopwatchSubject != null ? stopwatchSubject : (String) stopwatchSubjectCombo.getSelectedItem(),
+                stopwatchSubject != null ? stopwatchSubject : getEffectiveStopwatchSubject(),
                 stopwatchSessionStart != null ? stopwatchSessionStart : LocalDateTime.now(),
                 elapsedSec,
                 currentSessionPauseCount,

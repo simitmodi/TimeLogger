@@ -311,6 +311,15 @@
   const swRevisionTopic = document.getElementById('swRevisionTopic');
   const swTestType = document.getElementById('swTestType');
   const swTestName = document.getElementById('swTestName');
+  const swTestNameGroup = document.getElementById('swTestNameGroup');
+  const swSubjectLabel = document.getElementById('swSubjectLabel');
+  const swMultiSubjectPicker = document.getElementById('swMultiSubjectPicker');
+  const btnSwMultiSubject = document.getElementById('btnSwMultiSubject');
+  const swMultiSubjectDropdown = document.getElementById('swMultiSubjectDropdown');
+  const swMultiSubjectList = document.getElementById('swMultiSubjectList');
+  const btnSwMultiSelectAll = document.getElementById('btnSwMultiSelectAll');
+  const btnSwMultiClear = document.getElementById('btnSwMultiClear');
+  let selectedMultiSubjects = new Set();
 
   const btnSwStart = document.getElementById('btnSwStart');
   const btnSwPause = document.getElementById('btnSwPause');
@@ -513,12 +522,117 @@
     });
 
     if (swSubject.value) {
-      swSubjectDisplay.textContent = 'Subject: ' + swSubject.value;
+      swSubjectDisplay.textContent = 'Subject: ' + getEffectiveSwSubject();
       loadQuestionTopics(swQuestionType.value, swSubject.value);
       updateStopwatchDetailSuggestions();
     }
     if (timerSubject.value) {
       timerSubjectDisplay.textContent = 'Subject: ' + timerSubject.value;
+    }
+    renderSwMultiSubjectList();
+  }
+
+  function isMultiSubjectTestModeJS() {
+    if (!swActivityType || swActivityType.value !== 'Test') return false;
+    const tType = swTestType ? swTestType.value : '';
+    return tType === 'Multi-Subject Test' || tType === 'Full-Length Mock';
+  }
+
+  function isSubjectWiseTestModeJS() {
+    return swActivityType && swActivityType.value === 'Test' && swTestType && swTestType.value === 'Subject-wise Test';
+  }
+
+  function getEffectiveSwSubject() {
+    if (isMultiSubjectTestModeJS()) {
+      const selected = subjects.filter(s => selectedMultiSubjects.has(s));
+      if (selected.length === 0) return '';
+      if (subjects.length > 1 && selected.length === subjects.length) return 'All Subjects';
+      return selected.join(', ');
+    }
+    return swSubject ? swSubject.value : '';
+  }
+
+  function getEffectiveSwTestTopics() {
+    if (isSubjectWiseTestModeJS()) return '';
+    return swTestName ? swTestName.value.trim() : '';
+  }
+
+  function updateSwMultiSubjectButtonText() {
+    if (!btnSwMultiSubject) return;
+    const selected = subjects.filter(s => selectedMultiSubjects.has(s));
+    if (selected.length === 0) {
+      btnSwMultiSubject.textContent = 'Select Subjects...';
+    } else if (subjects.length > 1 && selected.length === subjects.length) {
+      btnSwMultiSubject.textContent = `All Subjects (${subjects.length})`;
+    } else if (selected.length <= 2) {
+      btnSwMultiSubject.textContent = selected.join(', ');
+    } else {
+      btnSwMultiSubject.textContent = `${selected[0]} +${selected.length - 1} more`;
+    }
+    if (swSubjectDisplay) {
+      const eff = getEffectiveSwSubject();
+      swSubjectDisplay.textContent = 'Subject: ' + (eff || '-');
+    }
+  }
+
+  function renderSwMultiSubjectList() {
+    if (!swMultiSubjectList) return;
+    swMultiSubjectList.innerHTML = '';
+    subjects.forEach(s => {
+      const lbl = document.createElement('label');
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = selectedMultiSubjects.has(s);
+      cb.addEventListener('change', () => {
+        if (cb.checked) selectedMultiSubjects.add(s);
+        else selectedMultiSubjects.delete(s);
+        updateSwMultiSubjectButtonText();
+      });
+      lbl.appendChild(cb);
+      lbl.appendChild(document.createTextNode(s));
+      swMultiSubjectList.appendChild(lbl);
+    });
+    updateSwMultiSubjectButtonText();
+  }
+
+  function setSwMultiSubjectsFromString(subjectStr) {
+    selectedMultiSubjects.clear();
+    if (!subjectStr) return;
+    if (subjectStr.trim().toLowerCase() === 'all subjects') {
+      subjects.forEach(s => selectedMultiSubjects.add(s));
+    } else {
+      subjectStr.split(',').forEach(part => {
+        const t = part.trim().toLowerCase();
+        const match = subjects.find(s => s.toLowerCase() === t);
+        if (match) selectedMultiSubjects.add(match);
+      });
+    }
+    renderSwMultiSubjectList();
+  }
+
+  function updateSwTestFieldVisibility() {
+    const isSubjectWise = isSubjectWiseTestModeJS();
+    const isMulti = isMultiSubjectTestModeJS();
+    if (swTestNameGroup) {
+      swTestNameGroup.classList.toggle('hidden', isSubjectWise);
+    }
+    if (isMulti) {
+      if (swTestType && swTestType.value === 'Full-Length Mock' && selectedMultiSubjects.size === 0) {
+        subjects.forEach(s => selectedMultiSubjects.add(s));
+        renderSwMultiSubjectList();
+      }
+      if (swSubjectLabel) swSubjectLabel.textContent = 'Subjects';
+      if (swSubject) swSubject.classList.add('hidden');
+      if (swMultiSubjectPicker) swMultiSubjectPicker.classList.remove('hidden');
+      updateSwMultiSubjectButtonText();
+    } else {
+      if (swSubjectLabel) swSubjectLabel.textContent = 'Subject';
+      if (swSubject) swSubject.classList.remove('hidden');
+      if (swMultiSubjectPicker) swMultiSubjectPicker.classList.add('hidden');
+      if (swMultiSubjectDropdown) swMultiSubjectDropdown.classList.add('hidden');
+      if (swSubjectDisplay && swSubject) {
+        swSubjectDisplay.textContent = 'Subject: ' + (swSubject.value || '-');
+      }
     }
   }
 
@@ -732,7 +846,37 @@
       } else {
         swGeneralGroup.classList.remove('hidden');
       }
+      updateSwTestFieldVisibility();
     });
+
+    if (swTestType) {
+      swTestType.addEventListener('change', updateSwTestFieldVisibility);
+    }
+    if (btnSwMultiSubject && swMultiSubjectDropdown) {
+      btnSwMultiSubject.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (!btnSwMultiSubject.disabled) {
+          swMultiSubjectDropdown.classList.toggle('hidden');
+        }
+      });
+      document.addEventListener('click', (e) => {
+        if (swMultiSubjectPicker && !swMultiSubjectPicker.contains(e.target)) {
+          swMultiSubjectDropdown.classList.add('hidden');
+        }
+      });
+    }
+    if (btnSwMultiSelectAll) {
+      btnSwMultiSelectAll.addEventListener('click', () => {
+        subjects.forEach(s => selectedMultiSubjects.add(s));
+        renderSwMultiSubjectList();
+      });
+    }
+    if (btnSwMultiClear) {
+      btnSwMultiClear.addEventListener('click', () => {
+        selectedMultiSubjects.clear();
+        renderSwMultiSubjectList();
+      });
+    }
 
     swQuestionType.addEventListener('change', () => {
       loadQuestionTopics(swQuestionType.value, swSubject.value);
@@ -869,6 +1013,13 @@
 
   function startStopwatch() {
     if (!swStarted) {
+      const effSub = getEffectiveSwSubject();
+      if (!effSub) {
+        alert(isMultiSubjectTestModeJS()
+          ? 'Please select at least one subject before starting the test.'
+          : 'Please select a subject.');
+        return;
+      }
       swStarted = true;
       swStartTime = new Date();
       swElapsedSec = 0;
@@ -972,7 +1123,7 @@
       actDetail = `Revision: ${rTopic}`;
     } else if (actType === 'Test') {
       const tType = swTestType ? swTestType.value : 'Topic-wise Test';
-      const tName = swTestName ? swTestName.value.trim() : '';
+      const tName = getEffectiveSwTestTopics();
       actDetail = `Test: ${tType}${tName ? ', ' + tName : ''}`;
     }
     else if (actType === 'Questions') {
@@ -1001,7 +1152,7 @@
       const totalAsked = prevMetrics.asked + questionsSolved;
       const totalCorrect = prevMetrics.correct + testCorrectCount;
       const tType = swTestType ? swTestType.value : 'Topic-wise Test';
-      const tName = swTestName ? swTestName.value.trim() : '';
+      const tName = getEffectiveSwTestTopics();
       const base = `Test: ${tType}${tName ? ', ' + tName : ''}`;
       if (totalAsked > 0) {
         const acc = ((totalCorrect * 100.0) / totalAsked).toFixed(1);
@@ -1014,7 +1165,7 @@
 
     const payload = {
       type: 'STOPWATCH',
-      subject: swSubject.value,
+      subject: getEffectiveSwSubject() || swSubject.value,
       startTime: (swStartTime || new Date()).toISOString(),
       endTime: new Date().toISOString(),
       durationSeconds: String(durationSec),
@@ -1071,6 +1222,8 @@
     swRevisionTopic.disabled = disabled;
     if (swTestType) swTestType.disabled = disabled;
     if (swTestName) swTestName.disabled = disabled;
+    if (btnSwMultiSubject) btnSwMultiSubject.disabled = disabled;
+    if (disabled && swMultiSubjectDropdown) swMultiSubjectDropdown.classList.add('hidden');
   }
 
   // --- Timer Logic ---
@@ -1516,13 +1669,13 @@
         actDetail = `Questions: ${qType}${qDesc ? ', ' + qDesc : ''}`;
       } else if (actType === 'Test') {
         const tType = swTestType ? swTestType.value : 'Topic-wise Test';
-        const tName = swTestName ? swTestName.value.trim() : '';
+        const tName = getEffectiveSwTestTopics();
         actDetail = `Test: ${tType}${tName ? ', ' + tName : ''}`;
       }
 
       list.push({
         type: 'STOPWATCH',
-        subject: swSubject.value,
+        subject: getEffectiveSwSubject() || swSubject.value,
         startTime: (swStartTime || new Date()).toISOString(),
         endTime: new Date().toISOString(),
         durationSeconds: Math.max(1, swElapsedSec),
@@ -3151,6 +3304,10 @@
       const parsed = parseTestTypeAndName(desc);
       if (swTestType) swTestType.value = parsed.testType;
       if (swTestName) swTestName.value = parsed.testName === '-' ? '' : parsed.testName;
+      if (isMultiSubjectTestModeJS()) {
+        setSwMultiSubjectsFromString(subject);
+      }
+      updateSwTestFieldVisibility();
     } else {
       swActivityType.value = "General";
       swGeneralGroup.classList.remove('hidden');
@@ -3159,6 +3316,7 @@
       swRevisionGroup.classList.add('hidden');
       if (swTestGroup) swTestGroup.classList.add('hidden');
       swActivityDetail.value = desc;
+      updateSwTestFieldVisibility();
     }
   }
 

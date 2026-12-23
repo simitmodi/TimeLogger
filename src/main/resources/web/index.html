@@ -60,9 +60,19 @@
         
         <!-- Stopwatch Configuration -->
         <div class="config-grid">
-          <div class="form-group">
-            <label>Subject</label>
+          <div class="form-group" id="swSubjectGroup">
+            <label id="swSubjectLabel">Subject</label>
             <select id="swSubject" class="styled-select"></select>
+            <div id="swMultiSubjectPicker" class="multi-subject-picker hidden">
+              <button type="button" id="btnSwMultiSubject" class="styled-select multi-subject-btn">Select Subjects...</button>
+              <div id="swMultiSubjectDropdown" class="multi-subject-dropdown hidden">
+                <div class="multi-subject-actions">
+                  <button type="button" id="btnSwMultiSelectAll" class="btn btn-secondary btn-sm">Select All</button>
+                  <button type="button" id="btnSwMultiClear" class="btn btn-secondary btn-sm">Clear</button>
+                </div>
+                <div id="swMultiSubjectList" class="multi-subject-list"></div>
+              </div>
+            </div>
           </div>
           <div class="form-group">
             <label>Activity Type</label>
@@ -124,7 +134,7 @@
                 <option value="Full-Length Mock">Full-Length Mock</option>
               </select>
             </div>
-            <div class="form-group">
+            <div class="form-group" id="swTestNameGroup">
               <label>Topics Included</label>
               <input type="text" id="swTestName" placeholder="e.g. Arrays, Trees, Graphs" class="styled-input">
             </div>
