@@ -463,7 +463,7 @@
           </div>
           <div class="table-container">
             <table class="data-table interactive-table" id="testAnalysisTable">
-              <thead><tr><th>Date</th><th>Subject</th><th>Test Type</th><th>Topics Included</th><th>Duration</th><th>Asked</th><th>Correct</th><th>Accuracy</th><th>Avg Time/Q</th></tr></thead>
+              <thead><tr><th>Date</th><th>Subject</th><th>Test Type</th><th>Topics Included</th><th>Duration</th><th>Asked</th><th>Attempted</th><th>Correct</th><th>Accuracy</th><th>Marks</th><th>Score %</th><th>Negative</th><th>Avg Time/Q</th></tr></thead>
               <tbody id="testAnalysisBody"></tbody>
             </table>
           </div>
@@ -895,9 +895,25 @@
           <label for="testAskedCountInput">Number of Questions Asked</label>
           <input type="number" id="testAskedCountInput" min="0" placeholder="0" class="styled-input full-width">
         </div>
-        <div class="form-group">
+        <div class="form-group" style="margin-bottom: 10px;">
+          <label for="testAttemptedCountInput">Total Attempted Questions</label>
+          <input type="number" id="testAttemptedCountInput" min="0" placeholder="0" class="styled-input full-width">
+        </div>
+        <div class="form-group" style="margin-bottom: 10px;">
           <label for="testCorrectCountInput">Number of Questions Correct</label>
           <input type="number" id="testCorrectCountInput" min="0" placeholder="0" class="styled-input full-width">
+        </div>
+        <div class="form-group" style="margin-bottom: 10px;">
+          <label for="testTotalMarksInput">Total Marks</label>
+          <input type="number" id="testTotalMarksInput" min="0" step="any" placeholder="0" class="styled-input full-width">
+        </div>
+        <div class="form-group" style="margin-bottom: 10px;">
+          <label for="testObtainedMarksInput">Obtained Marks</label>
+          <input type="number" id="testObtainedMarksInput" step="any" placeholder="0" class="styled-input full-width">
+        </div>
+        <div class="form-group">
+          <label for="testNegativeMarksInput">Negative Marks</label>
+          <input type="number" id="testNegativeMarksInput" min="0" step="any" placeholder="0" class="styled-input full-width">
         </div>
       </div>
       <div class="modal-actions">

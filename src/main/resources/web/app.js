@@ -381,7 +381,11 @@
   const btnSkipQuestions = document.getElementById('btnSkipQuestions');
   const testPromptModal = document.getElementById('testPromptModal');
   const testAskedCountInput = document.getElementById('testAskedCountInput');
+  const testAttemptedCountInput = document.getElementById('testAttemptedCountInput');
   const testCorrectCountInput = document.getElementById('testCorrectCountInput');
+  const testTotalMarksInput = document.getElementById('testTotalMarksInput');
+  const testObtainedMarksInput = document.getElementById('testObtainedMarksInput');
+  const testNegativeMarksInput = document.getElementById('testNegativeMarksInput');
   const btnConfirmTest = document.getElementById('btnConfirmTest');
   const btnSkipTest = document.getElementById('btnSkipTest');
 
@@ -1081,22 +1085,45 @@
       }
     } else if (actType === 'Test' && testPromptModal) {
       if (testAskedCountInput) testAskedCountInput.value = '';
+      if (testAttemptedCountInput) testAttemptedCountInput.value = '';
       if (testCorrectCountInput) testCorrectCountInput.value = '';
+      if (testTotalMarksInput) testTotalMarksInput.value = '';
+      if (testObtainedMarksInput) testObtainedMarksInput.value = '';
+      if (testNegativeMarksInput) testNegativeMarksInput.value = '';
       testPromptModal.classList.remove('hidden');
-      pendingLogAction = (asked, correct) => finalizeStopwatchLog(asked, correct);
+      pendingLogAction = (metrics) => finalizeStopwatchLog(metrics && metrics.asked ? metrics.asked : 0, metrics);
       return;
     }
-    finalizeStopwatchLog(0, 0);
+    finalizeStopwatchLog(0, null);
   }
 
   function parseTestMetrics(desc) {
-    let asked = 0, correct = 0;
-    if (!desc) return { asked, correct };
+    let asked = 0, attempted = 0, correct = 0;
+    let totalMarks = 0, obtainedMarks = 0, negativeMarks = 0, hasMarks = false;
+    if (!desc) return { asked, attempted, correct, totalMarks, obtainedMarks, negativeMarks, hasMarks };
     const askedMatch = desc.match(/Asked:\s*(\d+)/);
+    const attMatch = desc.match(/Attempted:\s*(\d+)/);
     const correctMatch = desc.match(/Correct:\s*(\d+)/);
+    const marksMatch = desc.match(/Marks:\s*(-?\d+(?:\.\d+)?)\/(\d+(?:\.\d+)?)/);
+    const negMatch = desc.match(/Neg:\s*(\d+(?:\.\d+)?)/);
     if (askedMatch) asked = parseInt(askedMatch[1], 10) || 0;
+    if (attMatch) attempted = parseInt(attMatch[1], 10) || 0;
     if (correctMatch) correct = parseInt(correctMatch[1], 10) || 0;
-    return { asked, correct };
+    if (marksMatch) {
+      obtainedMarks = parseFloat(marksMatch[1]) || 0;
+      totalMarks = parseFloat(marksMatch[2]) || 0;
+      hasMarks = true;
+    }
+    if (negMatch) {
+      negativeMarks = parseFloat(negMatch[1]) || 0;
+      hasMarks = true;
+    }
+    return { asked, attempted, correct, totalMarks, obtainedMarks, negativeMarks, hasMarks };
+  }
+
+  function formatMarkValueJS(val) {
+    if (Math.abs(val - Math.round(val)) < 1e-6) return String(Math.round(val));
+    return val.toFixed(2).replace(/0+$/, '').replace(/\.$/, '');
   }
 
   function parseTestTypeAndName(desc) {
@@ -1113,7 +1140,7 @@
     return { testType: content.trim() || 'Test', testName: '-' };
   }
 
-  function finalizeStopwatchLog(questionsSolved, testCorrectCount = 0) {
+  function finalizeStopwatchLog(questionsSolved, testMetricsInput = null) {
     const actType = swActivityType.value;
     let actDetail = '';
     if (actType === 'General') actDetail = swActivityDetail.value.trim();
@@ -1148,16 +1175,40 @@
       const avg = formatAvgQTime(durationSec / totalQuestions);
       actDetail = `Questions: ${qType}${qDesc ? ', ' + qDesc : ''} (Solved: ${totalQuestions}, Avg Time: ${avg})`;
     } else if (actType === 'Test') {
-      const prevMetrics = isResumedSw ? parseTestMetrics(resumedSession.description) : { asked: 0, correct: 0 };
-      const totalAsked = prevMetrics.asked + questionsSolved;
-      const totalCorrect = prevMetrics.correct + testCorrectCount;
+      const tmIn = testMetricsInput || { asked: questionsSolved, attempted: 0, correct: 0, totalMarks: 0, obtainedMarks: 0, negativeMarks: 0, hasMarks: false };
+      const prevMetrics = isResumedSw ? parseTestMetrics(resumedSession.description) : { asked: 0, attempted: 0, correct: 0, totalMarks: 0, obtainedMarks: 0, negativeMarks: 0, hasMarks: false };
+      const totalAsked = prevMetrics.asked + (tmIn.asked || 0);
+      const totalAttempted = prevMetrics.attempted + (tmIn.attempted || 0);
+      const totalCorrect = prevMetrics.correct + (tmIn.correct || 0);
+      let totalMarks = tmIn.totalMarks || 0;
+      let obtainedMarks = tmIn.obtainedMarks || 0;
+      let negativeMarks = tmIn.negativeMarks || 0;
+      let hasMarks = Boolean(tmIn.hasMarks);
+      if (prevMetrics.hasMarks) {
+        totalMarks += prevMetrics.totalMarks;
+        obtainedMarks += prevMetrics.obtainedMarks;
+        negativeMarks += prevMetrics.negativeMarks;
+        hasMarks = true;
+      }
       const tType = swTestType ? swTestType.value : 'Topic-wise Test';
       const tName = getEffectiveSwTestTopics();
       const base = `Test: ${tType}${tName ? ', ' + tName : ''}`;
-      if (totalAsked > 0) {
-        const acc = ((totalCorrect * 100.0) / totalAsked).toFixed(1);
-        const avg = formatAvgQTime(durationSec / totalAsked);
-        actDetail = `${base} (Asked: ${totalAsked}, Correct: ${totalCorrect}, Acc: ${acc}%, Avg: ${avg})`;
+      if (totalAsked > 0 || totalAttempted > 0 || hasMarks) {
+        const accDenom = totalAttempted > 0 ? totalAttempted : totalAsked;
+        const parts = [`Asked: ${totalAsked}`];
+        if (totalAttempted > 0) parts.push(`Attempted: ${totalAttempted}`);
+        parts.push(`Correct: ${totalCorrect}`);
+        if (hasMarks) {
+          parts.push(`Marks: ${formatMarkValueJS(obtainedMarks)}/${formatMarkValueJS(totalMarks)}`);
+          parts.push(`Neg: ${formatMarkValueJS(negativeMarks)}`);
+        }
+        if (accDenom > 0) {
+          const acc = ((totalCorrect * 100.0) / accDenom).toFixed(1);
+          const avg = formatAvgQTime(durationSec / accDenom);
+          parts.push(`Acc: ${acc}%`);
+          parts.push(`Avg: ${avg}`);
+        }
+        actDetail = `${base} (${parts.join(', ')})`;
       } else {
         actDetail = base;
       }
@@ -1520,23 +1571,44 @@
   if (btnConfirmTest) {
     btnConfirmTest.addEventListener('click', () => {
       const asked = parseInt(testAskedCountInput ? testAskedCountInput.value : '0', 10) || 0;
+      const attempted = parseInt(testAttemptedCountInput ? testAttemptedCountInput.value : '0', 10) || 0;
       const correct = parseInt(testCorrectCountInput ? testCorrectCountInput.value : '0', 10) || 0;
-      if (asked < 0 || correct < 0) {
-        alert("Please enter non-negative integers.");
+      const tmRaw = testTotalMarksInput ? testTotalMarksInput.value.trim() : '';
+      const omRaw = testObtainedMarksInput ? testObtainedMarksInput.value.trim() : '';
+      const nmRaw = testNegativeMarksInput ? testNegativeMarksInput.value.trim() : '';
+      const totalMarks = tmRaw ? parseFloat(tmRaw) : 0;
+      const obtainedMarks = omRaw ? parseFloat(omRaw) : 0;
+      const negativeMarks = nmRaw ? parseFloat(nmRaw) : 0;
+      const hasMarks = Boolean(tmRaw || omRaw || nmRaw);
+
+      if (asked < 0 || attempted < 0 || correct < 0 || totalMarks < 0 || negativeMarks < 0) {
+        alert("Counts, Total Marks, and Negative Marks cannot be negative.");
+        return;
+      }
+      if (asked > 0 && attempted > asked) {
+        alert("Attempted questions cannot exceed questions asked.");
+        return;
+      }
+      if (attempted > 0 && correct > attempted) {
+        alert("Questions correct cannot exceed attempted questions.");
         return;
       }
       if (asked > 0 && correct > asked) {
         alert("Questions correct cannot exceed questions asked.");
         return;
       }
+      if (totalMarks > 0 && obtainedMarks > totalMarks) {
+        alert("Obtained marks cannot exceed total marks.");
+        return;
+      }
       testPromptModal.classList.add('hidden');
-      if (pendingLogAction) pendingLogAction(asked, correct);
+      if (pendingLogAction) pendingLogAction({ asked, attempted, correct, totalMarks, obtainedMarks, negativeMarks, hasMarks });
     });
   }
   if (btnSkipTest) {
     btnSkipTest.addEventListener('click', () => {
       testPromptModal.classList.add('hidden');
-      if (pendingLogAction) pendingLogAction(0, 0);
+      if (pendingLogAction) pendingLogAction(null);
     });
   }
 
@@ -2285,18 +2357,35 @@
       }).sort((a, b) => (b.startTime || '').localeCompare(a.startTime || ''));
 
       testBody.innerHTML = '';
-      let sumAsked = 0, sumCorrect = 0, sumSec = 0;
+      let sumAsked = 0, sumAttempted = 0, sumCorrect = 0, sumAccDenom = 0, sumSec = 0;
+      let sumObtMarks = 0, sumTotMarks = 0, sumNegMarks = 0, anyHasMarks = false;
 
       testSessions.forEach(ts => {
         const parsed = parseTestTypeAndName(ts.description || '');
         const tm = parseTestMetrics(ts.description || '');
         const tSec = ts.durationSeconds || 0;
+        const denom = tm.attempted > 0 ? tm.attempted : tm.asked;
         sumAsked += tm.asked;
+        sumAttempted += tm.attempted;
         sumCorrect += tm.correct;
+        sumAccDenom += denom;
         sumSec += tSec;
+        if (tm.hasMarks) {
+          sumObtMarks += tm.obtainedMarks;
+          sumTotMarks += tm.totalMarks;
+          sumNegMarks += tm.negativeMarks;
+          anyHasMarks = true;
+        }
 
-        const accStr = tm.asked > 0 ? `${((tm.correct * 100.0) / tm.asked).toFixed(1)}%` : '-';
-        const avgStr = tm.asked > 0 ? formatAvgQTime(tSec / tm.asked) : '-';
+        const accStr = denom > 0 ? `${((tm.correct * 100.0) / denom).toFixed(1)}%` : '-';
+        const avgStr = denom > 0 ? formatAvgQTime(tSec / denom) : '-';
+        const marksStr = tm.hasMarks
+          ? (tm.totalMarks > 0 ? `${formatMarkValueJS(tm.obtainedMarks)}/${formatMarkValueJS(tm.totalMarks)}` : formatMarkValueJS(tm.obtainedMarks))
+          : '-';
+        const scorePctStr = (tm.hasMarks && tm.totalMarks > 0)
+          ? `${((tm.obtainedMarks * 100.0) / tm.totalMarks).toFixed(1)}%`
+          : '-';
+        const negStr = tm.hasMarks ? formatMarkValueJS(tm.negativeMarks) : '-';
         const dateFmt = (ts.startTime || '').replace('T', ' ').substring(0, 16);
 
         const tr = document.createElement('tr');
@@ -2307,8 +2396,12 @@
           <td>${parsed.testName}</td>
           <td>${formatDuration(tSec)}</td>
           <td>${tm.asked > 0 ? tm.asked : '-'}</td>
-          <td>${tm.asked > 0 ? tm.correct : '-'}</td>
+          <td>${tm.attempted > 0 ? tm.attempted : '-'}</td>
+          <td>${(tm.asked > 0 || tm.attempted > 0) ? tm.correct : '-'}</td>
           <td>${accStr}</td>
+          <td>${marksStr}</td>
+          <td>${scorePctStr}</td>
+          <td>${negStr}</td>
           <td>${avgStr}</td>
         `;
         tr.addEventListener('dblclick', () => {
@@ -2318,9 +2411,15 @@
       });
 
       if (testSummaryEl) {
-        const totalAcc = sumAsked > 0 ? `${((sumCorrect * 100.0) / sumAsked).toFixed(1)}%` : '-';
-        const totalAvg = sumAsked > 0 ? formatAvgQTime(sumSec / sumAsked) : '-';
-        testSummaryEl.textContent = `Tests Taken: ${testSessions.length} | Asked: ${sumAsked} | Correct: ${sumCorrect} | Accuracy: ${totalAcc} | Avg Time/Q: ${totalAvg}`;
+        const totalAcc = sumAccDenom > 0 ? `${((sumCorrect * 100.0) / sumAccDenom).toFixed(1)}%` : '-';
+        const totalAvg = sumAccDenom > 0 ? formatAvgQTime(sumSec / sumAccDenom) : '-';
+        const totalMarksStr = anyHasMarks
+          ? (sumTotMarks > 0
+              ? `${formatMarkValueJS(sumObtMarks)}/${formatMarkValueJS(sumTotMarks)} (${((sumObtMarks * 100.0) / sumTotMarks).toFixed(1)}%)`
+              : formatMarkValueJS(sumObtMarks))
+          : '-';
+        const totalNegStr = anyHasMarks ? formatMarkValueJS(sumNegMarks) : '-';
+        testSummaryEl.textContent = `Tests Taken: ${testSessions.length} | Asked: ${sumAsked} | Attempted: ${sumAttempted} | Correct: ${sumCorrect} | Accuracy: ${totalAcc} | Marks: ${totalMarksStr} | Neg: ${totalNegStr} | Avg Time/Q: ${totalAvg}`;
       }
     }
 

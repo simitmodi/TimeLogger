@@ -247,7 +247,7 @@ public class AppFrame extends JFrame {
         }
     };
     final DefaultTableModel testAnalysisModel = new DefaultTableModel(
-        new Object[]{"Date", "Subject", "Test Type", "Topics Included", "Duration", "Asked", "Correct", "Accuracy", "Avg Time/Q"}, 0
+        new Object[]{"Date", "Subject", "Test Type", "Topics Included", "Duration", "Asked", "Attempted", "Correct", "Accuracy", "Marks", "Score %", "Negative", "Avg Time/Q"}, 0
     ) {
         @Override
         public boolean isCellEditable(int row, int col) {
@@ -276,7 +276,7 @@ public class AppFrame extends JFrame {
     private JComboBox<String> testSubjectFilterCombo;
     private JComboBox<String> testTypeFilterCombo;
     private JComboBox<String> testTopicFilterCombo;
-    private final JLabel testSummaryLabel = new JLabel("Tests Taken: 0 | Asked: 0 | Correct: 0 | Accuracy: - | Avg Time/Q: -", SwingConstants.LEFT);
+    private final JLabel testSummaryLabel = new JLabel("Tests Taken: 0 | Asked: 0 | Attempted: 0 | Correct: 0 | Accuracy: - | Marks: - | Neg: - | Avg Time/Q: -", SwingConstants.LEFT);
     private List<SessionRecord> displayedTestSessions = new ArrayList<>();
     private ScientificCalculator scientificCalculator;
     private final JLabel avgSessionLabel = new JLabel("Avg Duration: -", SwingConstants.CENTER);
@@ -2237,29 +2237,55 @@ public class AppFrame extends JFrame {
         return stopwatchTestNameField.getText().trim();
     }
 
-    private static int[] parseTestMetrics(String desc) {
-        int asked = 0;
-        int correct = 0;
-        if (desc == null) return new int[]{0, 0};
+    private static class TestMetrics {
+        int asked;
+        int attempted;
+        int correct;
+        double totalMarks;
+        double obtainedMarks;
+        double negativeMarks;
+        boolean hasMarks;
+    }
+
+    private static TestMetrics parseTestMetricsFull(String desc) {
+        TestMetrics tm = new TestMetrics();
+        if (desc == null) return tm;
         try {
-            int askedIdx = desc.indexOf("Asked: ");
-            if (askedIdx != -1) {
-                int endIdx = desc.indexOf(",", askedIdx);
-                if (endIdx == -1) endIdx = desc.indexOf(")", askedIdx);
-                if (endIdx != -1) {
-                    asked = Integer.parseInt(desc.substring(askedIdx + 7, endIdx).trim());
-                }
+            java.util.regex.Matcher mAsked = java.util.regex.Pattern.compile("Asked:\\s*(\\d+)").matcher(desc);
+            if (mAsked.find()) tm.asked = Integer.parseInt(mAsked.group(1));
+
+            java.util.regex.Matcher mAtt = java.util.regex.Pattern.compile("Attempted:\\s*(\\d+)").matcher(desc);
+            if (mAtt.find()) tm.attempted = Integer.parseInt(mAtt.group(1));
+
+            java.util.regex.Matcher mCorr = java.util.regex.Pattern.compile("Correct:\\s*(\\d+)").matcher(desc);
+            if (mCorr.find()) tm.correct = Integer.parseInt(mCorr.group(1));
+
+            java.util.regex.Matcher mMarks = java.util.regex.Pattern.compile("Marks:\\s*(-?\\d+(?:\\.\\d+)?)/(\\d+(?:\\.\\d+)?)").matcher(desc);
+            if (mMarks.find()) {
+                tm.obtainedMarks = Double.parseDouble(mMarks.group(1));
+                tm.totalMarks = Double.parseDouble(mMarks.group(2));
+                tm.hasMarks = true;
             }
-            int corrIdx = desc.indexOf("Correct: ");
-            if (corrIdx != -1) {
-                int endIdx = desc.indexOf(",", corrIdx);
-                if (endIdx == -1) endIdx = desc.indexOf(")", corrIdx);
-                if (endIdx != -1) {
-                    correct = Integer.parseInt(desc.substring(corrIdx + 9, endIdx).trim());
-                }
+
+            java.util.regex.Matcher mNeg = java.util.regex.Pattern.compile("Neg:\\s*(\\d+(?:\\.\\d+)?)").matcher(desc);
+            if (mNeg.find()) {
+                tm.negativeMarks = Double.parseDouble(mNeg.group(1));
+                tm.hasMarks = true;
             }
         } catch (Exception ignored) {}
-        return new int[]{asked, correct};
+        return tm;
+    }
+
+    private static String formatMarkValue(double val) {
+        if (Math.abs(val - Math.rint(val)) < 1e-6) {
+            return String.valueOf((long) Math.rint(val));
+        }
+        return String.format(java.util.Locale.US, "%.2f", val).replaceAll("0+$", "").replaceAll("\\.$", "");
+    }
+
+    private static int[] parseTestMetrics(String desc) {
+        TestMetrics tm = parseTestMetricsFull(desc);
+        return new int[]{tm.asked, tm.correct};
     }
 
     private static String[] parseTestTypeAndName(String desc) {
@@ -3064,24 +3090,49 @@ public class AppFrame extends JFrame {
 
         testAnalysisModel.setRowCount(0);
         int sumTestAsked = 0;
+        int sumTestAttempted = 0;
         int sumTestCorrect = 0;
+        int sumAccDenom = 0;
+        int sumTimeDenom = 0;
+        double sumObtMarks = 0.0;
+        double sumTotMarks = 0.0;
+        double sumNegMarks = 0.0;
+        boolean anyHasMarks = false;
         long sumTestSec = 0;
         java.time.format.DateTimeFormatter testDateFmt = java.time.format.DateTimeFormatter.ofPattern("dd MMM yyyy HH:mm");
 
         for (SessionRecord ts : displayedTestSessions) {
             String d = ts.getDescription() != null ? ts.getDescription() : "";
             String[] parsed = parseTestTypeAndName(d);
-            int[] tm = parseTestMetrics(d);
-            int tAsked = tm[0];
-            int tCorrect = tm[1];
+            TestMetrics tm = parseTestMetricsFull(d);
+            int tAsked = tm.asked;
+            int tAttempted = tm.attempted;
+            int tCorrect = tm.correct;
             long tSec = ts.getDurationSeconds();
 
             sumTestAsked += tAsked;
+            sumTestAttempted += tAttempted;
             sumTestCorrect += tCorrect;
+            int denom = tAttempted > 0 ? tAttempted : tAsked;
+            sumAccDenom += denom;
+            sumTimeDenom += (tAttempted > 0 ? tAttempted : tAsked);
+            if (tm.hasMarks) {
+                sumObtMarks += tm.obtainedMarks;
+                sumTotMarks += tm.totalMarks;
+                sumNegMarks += tm.negativeMarks;
+                anyHasMarks = true;
+            }
             sumTestSec += tSec;
 
-            String accStr = tAsked > 0 ? String.format("%.1f%%", (tCorrect * 100.0) / tAsked) : "-";
-            String avgTStr = tAsked > 0 ? formatAvgQTime((double) tSec / tAsked) : "-";
+            String accStr = denom > 0 ? String.format("%.1f%%", (tCorrect * 100.0) / denom) : "-";
+            String avgTStr = denom > 0 ? formatAvgQTime((double) tSec / denom) : "-";
+            String marksStr = tm.hasMarks
+                ? (tm.totalMarks > 0 ? formatMarkValue(tm.obtainedMarks) + "/" + formatMarkValue(tm.totalMarks) : formatMarkValue(tm.obtainedMarks))
+                : "-";
+            String scorePctStr = (tm.hasMarks && tm.totalMarks > 0)
+                ? String.format("%.1f%%", (tm.obtainedMarks * 100.0) / tm.totalMarks)
+                : "-";
+            String negStr = tm.hasMarks ? formatMarkValue(tm.negativeMarks) : "-";
 
             testAnalysisModel.addRow(new Object[]{
                 ts.getStartTime().format(testDateFmt),
@@ -3090,17 +3141,27 @@ public class AppFrame extends JFrame {
                 parsed[1],
                 formatDuration(tSec),
                 tAsked > 0 ? String.valueOf(tAsked) : "-",
-                tAsked > 0 ? String.valueOf(tCorrect) : "-",
+                tAttempted > 0 ? String.valueOf(tAttempted) : "-",
+                (tAsked > 0 || tAttempted > 0) ? String.valueOf(tCorrect) : "-",
                 accStr,
+                marksStr,
+                scorePctStr,
+                negStr,
                 avgTStr
             });
         }
 
-        String totalAccStr = sumTestAsked > 0 ? String.format("%.1f%%", (sumTestCorrect * 100.0) / sumTestAsked) : "-";
-        String totalAvgTStr = sumTestAsked > 0 ? formatAvgQTime((double) sumTestSec / sumTestAsked) : "-";
+        String totalAccStr = sumAccDenom > 0 ? String.format("%.1f%%", (sumTestCorrect * 100.0) / sumAccDenom) : "-";
+        String totalAvgTStr = sumTimeDenom > 0 ? formatAvgQTime((double) sumTestSec / sumTimeDenom) : "-";
+        String totalMarksStr = anyHasMarks
+            ? (sumTotMarks > 0
+                ? String.format("%s/%s (%.1f%%)", formatMarkValue(sumObtMarks), formatMarkValue(sumTotMarks), (sumObtMarks * 100.0) / sumTotMarks)
+                : formatMarkValue(sumObtMarks))
+            : "-";
+        String totalNegStr = anyHasMarks ? formatMarkValue(sumNegMarks) : "-";
         testSummaryLabel.setText(String.format(
-            "Tests Taken: %d | Asked: %d | Correct: %d | Accuracy: %s | Avg Time/Q: %s",
-            displayedTestSessions.size(), sumTestAsked, sumTestCorrect, totalAccStr, totalAvgTStr
+            "Tests Taken: %d | Asked: %d | Attempted: %d | Correct: %d | Accuracy: %s | Marks: %s | Neg: %s | Avg Time/Q: %s",
+            displayedTestSessions.size(), sumTestAsked, sumTestAttempted, sumTestCorrect, totalAccStr, totalMarksStr, totalNegStr, totalAvgTStr
         ));
 
         // Day of Week breakdown (Always Last 7 Days using logical study dates)
@@ -3699,16 +3760,33 @@ public class AppFrame extends JFrame {
             if (testType == null) testType = "Topic-wise Test";
             String testName = getEffectiveStopwatchTestTopics();
             int asked = 0;
+            int attempted = 0;
             int correct = 0;
+            double totalMarks = 0.0;
+            double obtainedMarks = 0.0;
+            double negativeMarks = 0.0;
+            boolean hasMarks = false;
 
             while (true) {
-                JPanel promptPanel = new JPanel(new GridLayout(2, 2, 8, 8));
+                JPanel promptPanel = new JPanel(new GridLayout(6, 2, 8, 8));
                 JTextField askedField = new JTextField(8);
+                JTextField attemptedField = new JTextField(8);
                 JTextField correctField = new JTextField(8);
+                JTextField totalMarksField = new JTextField(8);
+                JTextField obtainedMarksField = new JTextField(8);
+                JTextField negativeMarksField = new JTextField(8);
                 promptPanel.add(new JLabel("Number of Questions Asked:"));
                 promptPanel.add(askedField);
+                promptPanel.add(new JLabel("Total Attempted Questions:"));
+                promptPanel.add(attemptedField);
                 promptPanel.add(new JLabel("Number of Questions Correct:"));
                 promptPanel.add(correctField);
+                promptPanel.add(new JLabel("Total Marks:"));
+                promptPanel.add(totalMarksField);
+                promptPanel.add(new JLabel("Obtained Marks:"));
+                promptPanel.add(obtainedMarksField);
+                promptPanel.add(new JLabel("Negative Marks:"));
+                promptPanel.add(negativeMarksField);
 
                 int res = JOptionPane.showConfirmDialog(
                     this,
@@ -3721,38 +3799,80 @@ public class AppFrame extends JFrame {
                     break;
                 }
                 String aStr = askedField.getText().trim();
+                String attStr = attemptedField.getText().trim();
                 String cStr = correctField.getText().trim();
-                if (aStr.isEmpty() && cStr.isEmpty()) {
+                String tmStr = totalMarksField.getText().trim();
+                String omStr = obtainedMarksField.getText().trim();
+                String nmStr = negativeMarksField.getText().trim();
+                if (aStr.isEmpty() && attStr.isEmpty() && cStr.isEmpty() && tmStr.isEmpty() && omStr.isEmpty() && nmStr.isEmpty()) {
                     break;
                 }
                 try {
                     asked = aStr.isEmpty() ? 0 : Integer.parseInt(aStr);
+                    attempted = attStr.isEmpty() ? 0 : Integer.parseInt(attStr);
                     correct = cStr.isEmpty() ? 0 : Integer.parseInt(cStr);
-                    if (asked < 0 || correct < 0) {
-                        JOptionPane.showMessageDialog(this, "Please enter non-negative integers.", "Invalid Input", JOptionPane.WARNING_MESSAGE);
+                    totalMarks = tmStr.isEmpty() ? 0.0 : Double.parseDouble(tmStr);
+                    obtainedMarks = omStr.isEmpty() ? 0.0 : Double.parseDouble(omStr);
+                    negativeMarks = nmStr.isEmpty() ? 0.0 : Double.parseDouble(nmStr);
+                    hasMarks = !tmStr.isEmpty() || !omStr.isEmpty() || !nmStr.isEmpty();
+
+                    if (asked < 0 || attempted < 0 || correct < 0 || totalMarks < 0 || negativeMarks < 0) {
+                        JOptionPane.showMessageDialog(this, "Counts, Total Marks, and Negative Marks cannot be negative.", "Invalid Input", JOptionPane.WARNING_MESSAGE);
+                        continue;
+                    }
+                    if (asked > 0 && attempted > asked) {
+                        JOptionPane.showMessageDialog(this, "Attempted questions cannot exceed questions asked.", "Invalid Input", JOptionPane.WARNING_MESSAGE);
+                        continue;
+                    }
+                    if (attempted > 0 && correct > attempted) {
+                        JOptionPane.showMessageDialog(this, "Questions correct cannot exceed attempted questions.", "Invalid Input", JOptionPane.WARNING_MESSAGE);
                         continue;
                     }
                     if (asked > 0 && correct > asked) {
                         JOptionPane.showMessageDialog(this, "Questions correct cannot exceed questions asked.", "Invalid Input", JOptionPane.WARNING_MESSAGE);
                         continue;
                     }
+                    if (totalMarks > 0 && obtainedMarks > totalMarks) {
+                        JOptionPane.showMessageDialog(this, "Obtained marks cannot exceed total marks.", "Invalid Input", JOptionPane.WARNING_MESSAGE);
+                        continue;
+                    }
                     break;
                 } catch (NumberFormatException ex) {
-                    JOptionPane.showMessageDialog(this, "Please enter valid integers.", "Invalid Input", JOptionPane.WARNING_MESSAGE);
+                    JOptionPane.showMessageDialog(this, "Please enter valid numbers.", "Invalid Input", JOptionPane.WARNING_MESSAGE);
                 }
             }
 
             if (resumedSession != null && resumedSession.getType() == SessionRecord.SessionType.STOPWATCH) {
-                int[] prev = parseTestMetrics(resumedSession.getDescription());
-                asked += prev[0];
-                correct += prev[1];
+                TestMetrics prev = parseTestMetricsFull(resumedSession.getDescription());
+                asked += prev.asked;
+                attempted += prev.attempted;
+                correct += prev.correct;
+                if (prev.hasMarks) {
+                    totalMarks += prev.totalMarks;
+                    obtainedMarks += prev.obtainedMarks;
+                    negativeMarks += prev.negativeMarks;
+                    hasMarks = true;
+                }
             }
             questionsSolved = asked;
             String base = "Test: " + testType + (testName.isEmpty() ? "" : ", " + testName);
-            if (asked > 0) {
-                double accuracy = (correct * 100.0) / asked;
-                String avgTimeStr = formatAvgQTime((double) durationSeconds / asked);
-                activityDetail = base + String.format(" (Asked: %d, Correct: %d, Acc: %.1f%%, Avg: %s)", asked, correct, accuracy, avgTimeStr);
+            if (asked > 0 || attempted > 0 || hasMarks) {
+                int accDenom = attempted > 0 ? attempted : asked;
+                StringBuilder meta = new StringBuilder();
+                meta.append(" (Asked: ").append(asked);
+                if (attempted > 0) meta.append(", Attempted: ").append(attempted);
+                meta.append(", Correct: ").append(correct);
+                if (hasMarks) {
+                    meta.append(", Marks: ").append(formatMarkValue(obtainedMarks)).append("/").append(formatMarkValue(totalMarks));
+                    meta.append(", Neg: ").append(formatMarkValue(negativeMarks));
+                }
+                if (accDenom > 0) {
+                    double accuracy = (correct * 100.0) / accDenom;
+                    String avgTimeStr = formatAvgQTime((double) durationSeconds / accDenom);
+                    meta.append(String.format(java.util.Locale.US, ", Acc: %.1f%%, Avg: %s", accuracy, avgTimeStr));
+                }
+                meta.append(")");
+                activityDetail = base + meta.toString();
             } else {
                 activityDetail = base;
             }
